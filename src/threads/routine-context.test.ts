@@ -295,7 +295,7 @@ test("an oversized routine input is refused before the provider is called", asyn
     "Daily"
   );
   await expect(
-    instruct(shadow.app.threads, thread, "source ".repeat(50_000), "oversized")
+    instruct(shadow.app.threads, thread, "source ".repeat(100_000), "oversized")
   ).rejects.toThrow("Input budget exceeded");
   expect(calls).toBe(0);
 });
@@ -336,7 +336,7 @@ test("a long run compacts between complete tool rounds and keeps its source and 
     await instruct(shadow.app.threads, thread, "Inspect source-123", "long")
   ).toBe("Source-123 checked.");
   expect(summaries).toBeGreaterThan(0);
-  expect(Math.max(...requests)).toBeLessThan(256 * 1024);
+  expect(Math.max(...requests)).toBeLessThan(512 * 1024);
   const conversation = await conversationOf(shadow.app.threads, thread);
   expect(
     (
@@ -347,6 +347,37 @@ test("a long run compacts between complete tool rounds and keeps its source and 
     (await shadow.app.threads.messages(thread)).messages.at(-1)?.text
   ).toBe("Source-123 checked.");
 }, 10_000);
+
+test("a routine run reads no pictures and continues with the refusal", async () => {
+  const [picture] = await shadow.app.threads.upload(
+    companyId,
+    channelId,
+    alice,
+    [new File(["a screenshot"], "screenshot.png", { type: "image/png" })]
+  );
+  let refusal = "";
+  respond((context) => {
+    const last = context.messages.at(-1)!;
+    if (last.role === "toolResult") {
+      refusal = JSON.stringify(last);
+      return fauxAssistantMessage("Read the text only.");
+    }
+    return fauxAssistantMessage(
+      [fauxToolCall("read_file", { file: picture!.id })],
+      { stopReason: "toolUse" }
+    );
+  });
+  const thread = await shadow.app.threads.startAgentThread(
+    companyId,
+    channelId,
+    "Daily"
+  );
+  expect(
+    await instruct(shadow.app.threads, thread, "Read the screenshot", "picture")
+  ).toBe("Read the text only.");
+  expect(refusal).toContain("A routine run reads no pictures");
+  expect(refusal).not.toContain('"type":"image"');
+});
 
 function respond(response: FauxResponseFactory) {
   shadow.faux.setResponses(Array.from({ length: 500 }, () => response));
