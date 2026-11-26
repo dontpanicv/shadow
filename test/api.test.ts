@@ -1,7 +1,4 @@
-import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import {
   fauxAssistantMessage,
@@ -823,7 +820,7 @@ test("only an admin renames the company, and nobody makes or deletes one", async
   expect(shadow.app.companies.ids()).toHaveLength(before);
 });
 
-test("a private channel and its search results are private, and neither orchestrator copies its messages", async () => {
+test("a private channel and its search results are private", async () => {
   shadow.faux.setResponses([
     fauxAssistantMessage("Noted."),
     fauxAssistantMessage("Noted."),
@@ -834,11 +831,6 @@ test("a private channel and its search results are private, and neither orchestr
     token: alice,
     body: { email: "bob@example.com" },
   });
-  const orchestrators = await Promise.all(
-    [alice, bob].map(async (token) =>
-      body(await shadow.call(`${base}/orchestrator`, { token }))
-    )
-  );
   const channel = await body(
     await shadow.call(`${base}/channels`, {
       token: alice,
@@ -895,44 +887,6 @@ test("a private channel and its search results are private, and neither orchestr
     ).results.map((result: { threadId: string }) => result.threadId);
   expect(await found(alice)).toContain(thread.id);
   expect(await found(bob)).toEqual([]);
-
-  const linesOf = (orchestratorId: string) => {
-    const path = join(
-      shadow.dataDirectory,
-      "companies",
-      companyId,
-      "threads",
-      orchestratorId,
-      "memory.sqlite"
-    );
-    if (!existsSync(path)) {
-      return [];
-    }
-    const memory = new Database(path);
-    const rows = memory
-      .query("SELECT thread_id AS threadId FROM line WHERE level = 0")
-      .all() as { threadId: string }[];
-    memory.close();
-    return rows.map((row) => row.threadId);
-  };
-  await until(
-    async () =>
-      orchestrators.every((orchestrator) =>
-        existsSync(
-          join(
-            shadow.dataDirectory,
-            "companies",
-            companyId,
-            "threads",
-            orchestrator.id,
-            "memory.sqlite"
-          )
-        )
-      ),
-    Boolean
-  );
-  expect(linesOf(orchestrators[0].id)).not.toContain(thread.id);
-  expect(linesOf(orchestrators[1].id)).not.toContain(thread.id);
 });
 
 test("in a channel every member sees, a turn finds the private threads of the person it answers, and only theirs", async () => {

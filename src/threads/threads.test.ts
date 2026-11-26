@@ -1,13 +1,5 @@
-import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
-import {
-  mkdir,
-  mkdtemp,
-  readdir,
-  rename,
-  rm,
-  truncate,
-} from "node:fs/promises";
+import { mkdtemp, readdir, rm, truncate } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -31,7 +23,6 @@ import { Browser } from "../browser/browser.ts";
 import type { ThreadRef } from "../companies/companies.ts";
 import type { User } from "../platform/auth.ts";
 import { Egress } from "../platform/egress.ts";
-import { Memory } from "./memory.ts";
 import {
   emojiOf,
   scriptWithDeadline,
@@ -49,8 +40,8 @@ let alice: User;
 let bob: User;
 /** What each tool returned to the agent, in order. */
 const toolResults: string[] = [];
-/** The memory views that the orchestrator's compactions gave the agent. */
-const memoryViews: string[] = [];
+/** The summaries that the compactions gave the agents. */
+const compactionSummaries: string[] = [];
 /** The system prompts of the agents' requests. */
 const systemPrompts: string[] = [];
 /** The names of the tools offered to the model, for each request of an agent. */
@@ -70,7 +61,7 @@ beforeAll(async () => {
   alice = await person("Alice", "alice@example.com");
   bob = await person("Bob", "bob@example.com");
   // Threads run at the same time, so the model answers from what its conversation shows, not from a fixed order.
-  // The memory and the channel briefs ask the model in the background too.
+  // The channel briefs ask the model in the background too.
   shadow.faux.setResponses(Array.from({ length: 300 }, () => agent));
 });
 afterAll(() => shadow.close());
@@ -211,14 +202,13 @@ function agent(context: Context, options?: SimpleStreamOptions) {
       )
     );
   }
-  memoryViews.push(
+  compactionSummaries.push(
     ...context.messages
       .map(textOf)
-      .filter(
-        (message) =>
-          message.startsWith(
-            "The conversation history before this point was compacted"
-          ) || message.startsWith("This is your memory:")
+      .filter((message) =>
+        message.startsWith(
+          "The conversation history before this point was compacted"
+        )
       )
   );
   if (last.role === "toolResult") {
@@ -288,11 +278,6 @@ function agent(context: Context, options?: SimpleStreamOptions) {
       return call("merge_channel", { channel: channel!, into: into! });
     }
     return call("search_channels", { query: rest! });
-  }
-  if (text.endsWith("Zoom 0")) {
-    return fauxAssistantMessage([fauxToolCall("zoom", { id: 0, n: 1 })], {
-      stopReason: "toolUse",
-    });
   }
   if (text.endsWith("List the channels")) {
     return call("list_channels", {});
@@ -1351,7 +1336,7 @@ test("each member has an own orchestrator thread, which stays open, out of the c
   ).toBe(404);
 });
 
-test("a person's memory has only their own conversation, and search shows nobody else's own thread", async () => {
+test("search shows nobody else's own thread", async () => {
   const home = await shadow.app.companies.create(alice, "Private");
   await shadow.app.companies.addMember(home.id, alice, bob.email);
   const [general] = shadow.app.companies.channels(home.id, alice);
@@ -1374,24 +1359,6 @@ test("a person's memory has only their own conversation, and search shows nobody
       (state) => !state.running && state.messages.length === 2
     );
   }
-  const { memories } = shadow.app.threads as unknown as {
-    memories: Map<
-      string,
-      { view: (end: number) => string; count: () => number }
-    >;
-  };
-  const viewOf = (orchestrator: { id: string }) =>
-    until(
-      async () => memories.get(orchestrator.id),
-      (memory) => (memory?.count() ?? 0) >= 2
-    ).then((memory) => memory!.view(memory!.count()));
-  expect(await viewOf(bobs)).not.toContain("Dinner at seven");
-  expect(await viewOf(bobs)).not.toContain("4711");
-  expect(await viewOf(bobs)).toContain("My diary code is 8123");
-  expect(await viewOf(alices)).toContain("My diary code is 4711");
-  expect(await viewOf(alices)).not.toContain("Dinner at seven");
-  expect(await viewOf(alices)).not.toContain("8123");
-
   await shadow.app.indexer.scan(home.id);
   const found = (searcher: User) =>
     shadow.app.indexer
@@ -1400,138 +1367,6 @@ test("a person's memory has only their own conversation, and search shows nobody
   expect(await found(alice)).toContain(`thread:${alices.id}`);
   expect(await found(bob)).not.toContain(`thread:${alices.id}`);
 });
-
-test("memory keeps full worker results across rebuilds without copying worker work or old channel memory", async () => {
-  const directory = await mkdtemp(
-    join(tmpdir(), "shadow-conversation-memory-")
-  );
-  const home = await shadow.app.companies.create(alice, "Reports");
-  const [general] = shadow.app.companies.channels(home.id, alice);
-  const first = savingThreads(directory, async () => null);
-  let reopened: Threads | undefined;
-  try {
-    const orchestrator = await first.orchestrator(home.id, alice);
-    const oldDirectory = join(directory, "companies", home.id, "memories");
-    await mkdir(oldDirectory, { recursive: true });
-    const oldPath = join(oldDirectory, `${orchestrator.id}.sqlite`);
-    const oldMemory = new Memory(
-      oldPath,
-      async () => undefined,
-      async () => "unused"
-    );
-    oldMemory.add([
-      { threadId: "worker", messageId: 1, text: "Unrelated channel history" },
-    ]);
-    oldMemory.close();
-
-    const worker = await first.startAgentThread(
-      home.id,
-      general!.id,
-      "Worker report"
-    );
-    // A thread of a channel answers an orchestrator only after the orchestrator asked it.
-    await first.send(orchestrator.id, alice, `Tell thread ${worker.id} hi`);
-    await until(
-      () => first.messages(orchestrator),
-      (state) => !state.running && state.messages.length === 2
-    );
-    await until(
-      () => first.messages(worker),
-      (state) => !state.running && state.messages.at(-1)?.text === "Ok."
-    );
-    const result = `Complete result: ${"verified detail ".repeat(80)} final reference https://example.com/result`;
-    await first.send(
-      worker.id,
-      alice,
-      `Run code: await tools.send_to_thread(${JSON.stringify({ thread: orchestrator.id, message: result })})`
-    );
-
-    await answeredIn(first, home.id, worker.id);
-    await until(
-      () => first.messages(orchestrator),
-      (state) => !state.running && state.messages.length === 3
-    );
-    const opened = first as unknown as { memories: Map<string, Memory> };
-    const memory = await until(
-      async () => opened.memories.get(orchestrator.id),
-      (value) => value?.count() === 3
-    );
-    const original = await memory!.zoom(2, 1);
-    expect(original).toContain(result);
-    expect(original).toContain(`thread:${worker.id}`);
-    expect(original).toContain("Shadow: Ok.");
-    expect(original).not.toContain("Run code:");
-    expect(memory!.view(3)).not.toContain("Unrelated channel history");
-    expect(await memory!.zoom(0, 1)).toContain("Alice: Tell thread");
-
-    await first.send(
-      worker.id,
-      alice,
-      `Run code: await tools.send_to_thread(${JSON.stringify({ thread: orchestrator.id, message: "Quiet worker result" })})`
-    );
-    await until(
-      () => first.messages(orchestrator, true),
-      (state) => !state.running && state.messages.length === 4
-    );
-    await until(
-      async () => memory!.count(),
-      (count) => count === 4
-    );
-    expect(await memory!.zoom(3, 1)).toContain("Quiet worker result");
-    expect((await first.messages(orchestrator)).messages).toHaveLength(3);
-
-    await first.closeAll();
-    const memoryPath = join(
-      directory,
-      "companies",
-      home.id,
-      "threads",
-      orchestrator.id,
-      "memory.sqlite"
-    );
-    await rename(memoryPath, `${memoryPath}.saved`);
-    reopened = savingThreads(directory, async () => null);
-    const access = reopened as unknown as {
-      memories: Map<string, Memory>;
-      conversation: (thread: ThreadRef) => Promise<Conversation>;
-    };
-    const conversation = await access.conversation(orchestrator);
-    await conversation.reset(
-      "Unrelated channel summary in old context",
-      BACKGROUND_CONTEXT
-    );
-    const rebuilt = await until(
-      async () => access.memories.get(orchestrator.id),
-      (value) => value?.count() === 4
-    );
-    expect(await rebuilt!.zoom(2, 1)).toBe(original);
-    expect(await rebuilt!.zoom(0, 1)).toContain("Alice: Tell thread");
-    expect(await rebuilt!.zoom(3, 1)).toContain("Quiet worker result");
-    const context = await until(
-      async () =>
-        (await conversation.context(BACKGROUND_CONTEXT)).messages
-          .map(textOf)
-          .join("\n"),
-      (text) => text.startsWith("This is your memory:")
-    );
-    expect(context).not.toContain("Unrelated channel summary");
-    expect(context).not.toContain("Unrelated channel history");
-    expect(context).not.toContain("Run code:");
-    expect((await reopened.messages(orchestrator)).messages).toHaveLength(3);
-    const archived = new Database(oldPath, { readonly: true });
-    try {
-      expect(
-        archived.query("SELECT text FROM line WHERE level = 0").get()
-      ).toEqual({ text: "Unrelated channel history" });
-    } finally {
-      archived.close();
-    }
-  } finally {
-    await reopened?.closeAll();
-    await first.closeAll();
-    await rm(directory, { recursive: true, force: true });
-  }
-}, 10_000);
 
 test("a thread moves with its artifacts, its own files, and a note, only to a channel of its own kind", async () => {
   const token = await shadow.signIn("Alice", "alice@example.com");
@@ -1758,46 +1593,11 @@ test("the soul comes first in an agent's instructions, and the instructions hold
   expect(prompt).not.toContain("Answer concisely");
 });
 
-test("the orchestrator compacts into a view of its memory, and its agent zooms into a message", async () => {
-  shadow.faux.appendResponses(Array.from({ length: 40 }, () => agent));
-  const home = await shadow.app.companies.create(alice, "Remembering");
-  const orchestrator = await shadow.app.threads.orchestrator(home.id, alice);
-  const said = async (text: string, messages: number) => {
-    await shadow.app.threads.send(orchestrator.id, alice, text);
-    return until(
-      () => shadow.app.threads.messages(orchestrator),
-      (state) => !state.running && state.messages.length === messages
-    );
-  };
-  await said("The wifi password is on the fridge", 2);
-  await said("Bring the tent", 4);
-  await said("Call grandma on Sunday", 6);
-  // About 62k tokens: the thread compacts after this turn, and the next request reads the memory.
-  await said(`Here is the manual: ${"word ".repeat(50_000)}`, 8);
-  const zoomed = await said("Zoom 0", 10);
-  const view = memoryViews.findLast((memory) => memory.includes("5+1|"));
-  expect(view).toMatch(
-    /0\+1\|\d{4}-\d\d-\d\dT\d\d:\d\d[+-]\d\d:\d\d Alice: The wifi password is on the fridge\n1\+1\|\d{4}-\d\d-\d\dT\d\d:\d\d[+-]\d\d:\d\d Shadow: Ok.\n2\+1\|\d{4}-\d\d-\d\dT\d\d:\d\d[+-]\d\d:\d\d Alice: Bring the tent/
-  );
-  expect(view).toMatch(
-    /5\+1\|\d{4}-\d\d-\d\dT\d\d:\d\d[+-]\d\d:\d\d Shadow: Ok\./
-  );
-  expect(view).not.toContain("Here is the manual");
-  // The transcript keeps the messages that the compaction took out of the model's context.
-  expect(zoomed.messages[0]!.text).toBe("The wifi password is on the fridge");
-  expect(zoomed.messages.at(-1)!.text).toBe("Done.");
-  expect(toolResults).toContainEqual(
-    expect.stringMatching(
-      /^Message 0, \d{4}-\d\d-\d\dT\d\d:\d\d[+-]\d\d:\d\d:\n\d{4}-\d\d-\d\dT\d\d:\d\d[+-]\d\d:\d\d Alice: The wifi password is on the fridge$/
-    )
-  );
-});
-
 test("the orchestrator compacts after its turn without notifying about the same answer again", async () => {
   shadow.faux.appendResponses(Array.from({ length: 20 }, () => agent));
   const home = await shadow.app.companies.create(alice, "Compacting");
   const orchestrator = await shadow.app.threads.orchestrator(home.id, alice);
-  const views = memoryViews.length;
+  const summaries = compactionSummaries.length;
   for (const [index, text] of [
     "Buy milk",
     "Buy bread",
@@ -1811,14 +1611,16 @@ test("the orchestrator compacts after its turn without notifying about the same 
       (state) => !state.running && state.messages.length === (index + 1) * 2
     );
   }
-  // The compaction waits for the memory to catch up, then runs; the next request reads its view.
+  // The compaction runs after the turn; the next request reads its summary.
   await Bun.sleep(3000);
   await shadow.app.threads.send(orchestrator.id, alice, "Buy butter");
-  await until(
+  const { messages } = await until(
     () => shadow.app.threads.messages(orchestrator),
     (state) => !state.running && state.messages.length === 10
   );
-  expect(memoryViews.length).toBeGreaterThan(views);
+  expect(compactionSummaries.length).toBeGreaterThan(summaries);
+  // The transcript keeps the messages that the compaction took out of the model's context.
+  expect(messages[0]!.text).toBe("Buy milk");
   await Bun.sleep(100);
   expect(
     shadow.app.notifications.inbox(home.id, alice).notifications

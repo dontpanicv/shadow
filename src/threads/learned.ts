@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import type { Realm } from "../companies/companies.ts";
 import { localTime, timeZone } from "../platform/time.ts";
-import type { Summarizer } from "./memory.ts";
+import type { Summarizer } from "./brief.ts";
 
 /** The longest text of what Shadow learned about one person in one realm, in bytes of UTF-8. */
 const ABOUT_BYTES = 1500;

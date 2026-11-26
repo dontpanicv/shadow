@@ -167,7 +167,7 @@ type Llm = {
 	error: string | null; // the last login error
 };
 type UsageTotals = { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number }; // tokens; input leaves out cacheRead, the tokens read from the prompt cache; cost in US dollars at the model's list price, which a ChatGPT login does not pay
-type UsageSource = "thread" | "orchestrator" | "routine" | "reminder" | "intake" | "background"; // intake: what Shadow reads in watched accounts; background: briefs, memory, names, emojis, and what Shadow learns
+type UsageSource = "thread" | "orchestrator" | "routine" | "reminder" | "intake" | "background"; // intake: what Shadow reads in watched accounts; background: briefs, names, emojis, and what Shadow learns
 type Usage = {
 	days: (UsageTotals & { day: string })[]; // "YYYY-MM-DD" of the server's time zone, oldest first; a day without use is left out
 	total: UsageTotals;
@@ -289,12 +289,10 @@ channel is never one.
 Each member has an orchestrator of their own in the company, their personal assistant: one thread that never ends,
 which the company opens on, and whose agent gives work to the threads of the channels. Only its person reads and
 writes it: for anyone else, its routes answer `404`, and search, recall, routines, and other agents leave it out. It is
-in the first channel, but no `Channel.threads` list shows it, and it cannot be settled. Its memory keeps only its own
-conversation, including the complete text and source link of each result that a worker sends back, even if Shadow
-answers `QUIET`. Worker reasoning,
-tool calls, and other channel conversations stay out. `zoom` opens the original conversation messages and returned
-results; `read_thread` and `recall` find other thread history when needed. On startup, the orchestrator restores its
-context from this memory. The transcript keeps all original messages. See `src/threads/memory.ts`. The company's one
+in the first channel, but no `Channel.threads` list shows it, and it cannot be settled. When its context gets long after a
+turn, it compacts into one summary that keeps open requests, decisions, and the thread link of each subject; worker
+reasoning, tool calls, and other channel conversations stay in their threads. `read_thread` and `recall` find older
+history. The transcript keeps all original messages. The company's one
 orchestrator from before each member had one belongs to the person who made the company.
 
 | Request | Body | Response |

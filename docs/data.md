@@ -19,13 +19,8 @@ data/
 │   └── <company-id>/              The folder of Shadow's one company.
 │       ├── session.sqlite           The agents: one Pi Durable session, with one conversation per thread
 │       │                            (transcript, runs, tasks).
-│       ├── memory.sqlite            The brief of each channel, every version; what Shadow learned about each
-│       │                            person and each channel; and the company's one memory from before each
-│       │                            member had an orchestrator.
-│       ├── threads/
-│       │   └── <thread-id>/
-│       │       └── memory.sqlite   The orchestrator's own conversation and returned worker results,
-│       │                            merged in pairs into a tree of summaries.
+│       ├── memory.sqlite            The brief of each channel, every version; and what Shadow learned about
+│       │                            each person and each channel.
 │       ├── channels/
 │       │   └── <channel-id>/
 │       │       ├── files/           Files uploaded to the channel or attached to messages in its threads,
@@ -70,8 +65,8 @@ data/
   each source is embedded once; a search leaves out the sources the person may not see before it ranks.
 - **Folders are named by id, not by name.** Renaming a company, channel, or thread changes a row, never a path.
   A channel's folder holds only its files; a thread's channel is a column in `shadow.sqlite`, and so is an artifact's.
-- **Canonical and derived data are separate.** `shadow.sqlite`, `session.sqlite`, `memory.sqlite`, the thread memories, `notes/`,
-  `files/`, `raw/`, and `tables/` are the record; the memories come from `session.sqlite`, but only model calls can write them
+- **Canonical and derived data are separate.** `shadow.sqlite`, `session.sqlite`, `memory.sqlite`, `notes/`,
+  `files/`, `raw/`, and `tables/` are the record; the briefs come from `session.sqlite`, but only model calls can write them
   again. `index.sqlite`, `models/`, and `logs/` can be deleted; Shadow rebuilds or
   downloads them.
 - **Immutable things get time-ordered names.** Captures, channel files, and Parquet parts are named with UUIDv7,
@@ -91,19 +86,15 @@ data/
 | A thread's conversation and agent state | `session.sqlite`, the conversation named in `thread.conversation_id` | Pi Durable |
 | A routine run's fixed definition and initial store, and its script result | `shadow.sqlite`, `routine_run.input` and `routine_run.result`; retained after completion | JSON |
 | What Shadow learned: facts about each person and how-tos of each channel, which the reviews of quiet threads write and people correct | `memory.sqlite`, the tables `learned`, `learned_read`, and `learned_since` | SQLite |
-| The channel briefs: summaries of the messages of a channel's threads and of its Slack channel, which the fast model wrote | `memory.sqlite` | SQLite; old orchestrator memory tables are kept but no longer read |
+| The channel briefs: summaries of the messages of a channel's threads and of its Slack channel, which the fast model wrote | `memory.sqlite` | SQLite |
 | The Slack bot and the history of the public Slack channels: the encrypted bot token, each message of the last 30 days and after, which day file holds each day, the attachments that are channel files, and the names of people | `shadow.sqlite`, `slack_bot`, `slack_message`, `slack_day`, `slack_file`, `slack_user`, `slack_history` | SQLite; the token AES-256-GCM with `config/secret.key` |
 | A day of a Slack channel: its messages with authors and times, and the replies of each thread under its message | `channels/<id>/files/<uuidv7>-slack-YYYY-MM-DD.md` | Markdown, written again when Slack changes |
-| The memory of each member's orchestrator: its own conversation and returned worker results | `threads/<thread-id>/memory.sqlite` | SQLite |
 | Files uploaded to a channel or attached to messages in its threads | `channels/<id>/files/` | the file as uploaded |
 | Artifacts: pages and small apps agents make, which belong to a channel, or the orchestrator's to the company | `shadow.sqlite` | HTML, and the records their visitors keep |
 | Knowledge: people, places, decisions, how-tos | `notes/` | markdown + YAML frontmatter (`type`, `title`, dates, links) |
 | Uploaded documents, and the files of the orchestrator, which belongs to no channel | `files/` | the file as uploaded |
 | Mail, threads, transcripts, API responses | `raw/<source>/…` | as received (JSON, `.eml`, text) |
 | Finances, metrics, any history of numbers | `tables/<dataset>/…` | Parquet, one part per import run |
-
-The old orchestrator memory tables in `memory.sqlite` and the databases in `memories/` stay on disk, but Shadow does
-not read them. Each current memory is built from its orchestrator's complete saved transcript, including past worker results.
 
 `intake_delivery.notification` is a nullable, validated proposal with a reason, source id, and exact quote. Null means
 the thread update is silent, including rows made by the prior version. The additive migration keeps those rows and

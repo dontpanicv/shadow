@@ -50,9 +50,9 @@ server, with no cloud service between your company and its data.
 - **Your shadow is your endless thread.** It answers simple things itself and gives other work to the thread of the
   right channel, or starts one. The answer comes back to your shadow. A message passes between threads at most
   twice, so agents cannot talk to each other without end.
-- **The endless thread does not get slow.** A memory tree of short summaries covers your conversation and the results
-  that workers send back. Their internal work stays in their threads. Old messages fold into the tree, and the agent
-  opens a summary again with `zoom` when it needs the details.
+- **The endless thread does not get slow.** When the conversation gets long, the older part folds into one summary
+  that keeps open requests, decisions, and the thread of each subject. Workers' internal work stays in their threads.
+  The agent finds older details with `read_thread` and `recall`.
 - **The channel's Slack history.** A new channel gets the last 30 days of its Slack channel at once: one Markdown
   file for each day, with thread replies under their message and attachments as files. Then each new message, reply,
   edit, and delete arrives as an event, and the changed day files are written within a minute. Nothing reads Slack on
@@ -424,8 +424,7 @@ bun run lint       # Ultracite (Biome); `bun run format` fixes what it can
 Shadow stands on the work of these projects and people:
 
 - **Agents:** [Pi](https://github.com/earendil-works/pi) by Earendil (Pi Durable, Pi Codemode, Pi AI, and Chord);
-  the memory tree follows
-  [UniiChat](https://github.com/VictorTaelin/UniiChat); the search ranking follows
+  the search ranking follows
   [DigUp](https://github.com/ARahim3/DigUp); web search follows [pi-web-access](https://github.com/nicobailon/pi-web-access);
   [agent-browser](https://github.com/vercel-labs/agent-browser); the
   [Model Context Protocol SDK](https://github.com/modelcontextprotocol/typescript-sdk).
