@@ -66,7 +66,7 @@ data/
 - **Folders are named by id, not by name.** Renaming a company, channel, or thread changes a row, never a path.
   A channel's folder holds only its files; a thread's channel is a column in `shadow.sqlite`, and so is an artifact's.
 - **Canonical and derived data are separate.** `shadow.sqlite`, `session.sqlite`, `memory.sqlite`, `notes/`,
-  `files/`, `raw/`, and `tables/` are the record; the briefs come from `session.sqlite`, but only model calls can write them
+  `channels/`, `raw/`, and `tables/` are the record; the briefs come from `session.sqlite`, but only model calls can write them
   again. `index.sqlite`, `models/`, and `logs/` can be deleted; Shadow rebuilds or
   downloads them.
 - **Immutable things get time-ordered names.** Captures, channel files, and Parquet parts are named with UUIDv7,
@@ -89,10 +89,9 @@ data/
 | The channel briefs: summaries of the messages of a channel's threads and of its Slack channel, which the fast model wrote | `memory.sqlite` | SQLite |
 | The Slack bot and the history of the public Slack channels: the encrypted bot token, each message of the last 30 days and after, which day file holds each day, the attachments that are channel files, and the names of people | `shadow.sqlite`, `slack_bot`, `slack_message`, `slack_day`, `slack_file`, `slack_user`, `slack_history` | SQLite; the token AES-256-GCM with `config/secret.key` |
 | A day of a Slack channel: its messages with authors and times, and the replies of each thread under its message | `channels/<id>/files/<uuidv7>-slack-YYYY-MM-DD.md` | Markdown, written again when Slack changes |
-| Files uploaded to a channel or attached to messages in its threads | `channels/<id>/files/` | the file as uploaded |
-| Artifacts: pages and small apps agents make, which belong to a channel, or the orchestrator's to the company | `shadow.sqlite` | HTML, and the records their visitors keep |
+| Files uploaded to a channel or attached to messages in its threads; an orchestrator's files are in its person's own channel | `channels/<id>/files/` | the file as uploaded |
+| Artifacts: pages and small apps agents make, which belong to a channel; an orchestrator's belong to its person's own channel | `shadow.sqlite` | HTML, and the records their visitors keep |
 | Knowledge: people, places, decisions, how-tos | `notes/` | markdown + YAML frontmatter (`type`, `title`, dates, links) |
-| Uploaded documents, and the files of the orchestrator, which belongs to no channel | `files/` | the file as uploaded |
 | Mail, threads, transcripts, API responses | `raw/<source>/…` | as received (JSON, `.eml`, text) |
 | Finances, metrics, any history of numbers | `tables/<dataset>/…` | Parquet, one part per import run |
 
@@ -119,8 +118,8 @@ that snapshots the file system. Keep `config/` in a password manager or another 
 The company's index is `data/companies/<company-id>/index.sqlite`. Search, the search page, and the agents'
 `recall` tool find only what their person, or their thread's realm, sees.
 
-- **What is indexed:** every thread's messages, every artifact's text, and every file in the company's `notes/`,
-  `files/`, `raw/`, and each channel's `files/`. Drop files into those folders; Shadow notices within a second. Every file's path is searchable by
+- **What is indexed:** every thread's messages, every artifact's text, and every file in the company's `notes/`
+  and `raw/`, and in each channel's `files/`. Drop files into those folders; Shadow notices within a second. Every file's path is searchable by
   keywords, also when Shadow cannot read the file. The same kinds as DigUp:
 
   | Kind | Formats | How |
