@@ -348,6 +348,44 @@ test("a long run compacts between complete tool rounds and keeps its source and 
   ).toBe("Source-123 checked.");
 }, 10_000);
 
+test("the encrypted reasoning of a run's answers neither compacts it nor ends it", async () => {
+  let rounds = 0;
+  let summaries = 0;
+  respond((context) => {
+    if (
+      JSON.stringify(context).includes(
+        "You are a context summarization assistant"
+      )
+    ) {
+      summaries += 1;
+      return fauxAssistantMessage("Summary.");
+    }
+    rounds += 1;
+    return rounds > 30
+      ? fauxAssistantMessage("Checked.")
+      : fauxAssistantMessage(
+          [
+            {
+              type: "thinking",
+              thinking: "Next.",
+              thinkingSignature: "x".repeat(20_000),
+            },
+            fauxToolCall("list_files", {}),
+          ],
+          { stopReason: "toolUse" }
+        );
+  });
+  const thread = await shadow.app.threads.startAgentThread(
+    companyId,
+    channelId,
+    "Signed run"
+  );
+  expect(
+    await instruct(shadow.app.threads, thread, "Check the sources", "signed")
+  ).toBe("Checked.");
+  expect(summaries).toBe(0);
+}, 10_000);
+
 test("a routine run reads no pictures and continues with the refusal", async () => {
   const [picture] = await shadow.app.threads.upload(
     companyId,

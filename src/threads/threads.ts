@@ -64,7 +64,12 @@ import type {
   SaveFile,
   SourceRead,
 } from "../integrations/integrations.ts";
-import type { ConversationUsage, Llm, UsageSource } from "../llm/llm.ts";
+import {
+  type ConversationUsage,
+  inputBytes,
+  type Llm,
+  type UsageSource,
+} from "../llm/llm.ts";
 import type { Notifications } from "../notifications/notifications.ts";
 import type { User } from "../platform/auth.ts";
 import { HttpError, notFound, required } from "../platform/errors.ts";
@@ -2909,10 +2914,7 @@ export class Threads {
       return;
     }
     const context = await conversation.context(BACKGROUND_CONTEXT);
-    if (
-      Buffer.byteLength(JSON.stringify({ messages: context.messages })) <
-      ROUTINE_COMPACT_BYTES
-    ) {
+    if (inputBytes({ messages: context.messages }) < ROUTINE_COMPACT_BYTES) {
       return;
     }
     const task = await conversation.compact(

@@ -514,7 +514,7 @@ export function withInputBudget(provider: Provider): Provider {
             )
           : undefined;
       }
-      if (budget && Buffer.byteLength(JSON.stringify(context)) > budget) {
+      if (budget && inputBytes(context) > budget) {
         throw new Error(
           `Input budget exceeded (${budget} bytes). Read smaller parts of source records and retry the run.`
         );
@@ -522,6 +522,21 @@ export function withInputBudget(provider: Provider): Provider {
       return provider.streamSimple(model, context, options);
     },
   };
+}
+
+/**
+ * Bytes of `value` as JSON without the encrypted reasoning of assistant messages. Each Codex answer carries about
+ * 5 KB of it for a few reasoning tokens, and a compaction keeps recent messages by tokens, so counting it would make
+ * the kept messages alone pass the budget.
+ */
+export function inputBytes(value: unknown): number {
+  return Buffer.byteLength(
+    JSON.stringify(value, (key, field) =>
+      key === "thinkingSignature" || key === "thoughtSignature"
+        ? undefined
+        : field
+    )
+  );
 }
 
 /** `now` less `before`, or null when nothing changed. */
