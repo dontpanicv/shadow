@@ -653,14 +653,21 @@ test("only an admin sets Shadow's own client, its MCP server hides some tools, a
   await withOwner.close();
 });
 
-test("people sign in to the MCP server at the address of their own machine, and agents get only its shown tools", async () => {
+test("people sign in to the MCP server at the address of their own machine, agents get only its shown tools, and Shadow's own tool of a name wins", async () => {
   const coding: Connector = {
     id: "coding",
     name: "Coding",
     description: "Coding agents.",
     secretLabel: null,
     address: true,
-    tools: [],
+    tools: [
+      {
+        name: "coding_cart",
+        description: "Shadow's cart",
+        parameters: Type.Object({}),
+        execute: async () => "Shadow's cart.",
+      },
+    ],
     mcp: ["/mcp"],
     shownTools: ["cart"],
   };
@@ -702,7 +709,7 @@ test("people sign in to the MCP server at the address of their own machine, and 
     "coding_accounts",
   ]);
   expect(await tools[0]!.execute({}, { userId: alice.id })).toBe(
-    "The cart is empty."
+    "Shadow's cart."
   );
   expect(connectedTo).toEqual([`${machine.origin}/mcp`]);
   own.deleteCredential(companyId, alice, credential.id);

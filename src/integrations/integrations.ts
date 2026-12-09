@@ -1250,10 +1250,15 @@ export class Integrations {
             cursor = page.nextCursor;
           } while (cursor);
           return listed
-            .filter((tool) =>
-              connector.shownTools
-                ? connector.shownTools.includes(tool.name)
-                : !connector.hiddenTools?.includes(tool.name)
+            .filter(
+              (tool) =>
+                (connector.shownTools
+                  ? connector.shownTools.includes(tool.name)
+                  : !connector.hiddenTools?.includes(tool.name)) &&
+                // Shadow's own tool of the same name wins, so a new tool of the server cannot break every turn.
+                !connector.tools.some(
+                  (own) => own.name === agentToolName(prefix, tool.name)
+                )
             )
             .map(
               (tool): AccountTool => ({
