@@ -3277,3 +3277,69 @@ test("each check is a ledger row with its section and source, and the morning re
   await intake.tick(Date.parse("2026-10-02T08:05:00+02:00"));
   expect(run.briefs).toHaveLength(1);
 });
+
+test("new messages of a busy conversation can reach the thread of its check", async () => {
+  let claim: { id: string } | undefined;
+  const run = await setup({
+    decide: (input) =>
+      input.checks.length
+        ? []
+        : [
+            {
+              threadId: claim!.id,
+              startThread: false,
+              channelId: null,
+              newChannel: null,
+              title: "Balcony claim",
+              summary: "A response is pending",
+              attention: "none",
+              notification: null,
+              message: "",
+              evidence: [input.evidence[0]!.id],
+              checks: [
+                {
+                  id: null,
+                  text: "Substantive response to balcony claim",
+                  evidence: input.evidence[0]!.id,
+                  quote: input.evidence[0]!.text,
+                  at: null,
+                  afterDays: 30,
+                },
+              ],
+              resolved: [],
+            },
+          ],
+  });
+  const channel = app.app.companies.addChannel(
+    run.companyId,
+    "claims",
+    run.owner.id,
+    run.owner.id
+  );
+  claim = await app.app.threads.startAgentThread(
+    run.companyId,
+    channel.id,
+    "Balcony claim"
+  );
+  const request = {
+    ...item("request", "Please answer the balcony claim.", true, START),
+    url: `thread:${claim.id}`,
+  };
+  run.items([request]);
+  await intake.tick(START + 1000);
+  expect(intake.openChecks(run.companyId, run.owner)[0]?.threadId).toBe(
+    claim.id
+  );
+  // More new messages than the 24 newest rows that recall reads of one conversation.
+  run.items([
+    request,
+    ...Array.from({ length: 30 }, (_, index) => ({
+      ...item(`chatter-${index}`, `Lunch order ${index}`, false, START + index),
+      chat: request.chat,
+    })),
+  ]);
+  await intake.tick(START + 16 * 60_000);
+  const last = run.snapshots.at(-1)!;
+  expect(last.checks.some((check) => check.threadId === claim!.id)).toBe(true);
+  expect(last.threads.some((thread) => thread.id === claim!.id)).toBe(true);
+});
