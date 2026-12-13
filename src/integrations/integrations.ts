@@ -186,6 +186,15 @@ export interface Connector {
    * (`watched`). Only the `intake` module calls it, never an agent.
    */
   readonly watch?: (source: WatchSource) => Promise<WatchedItem[]>;
+  /**
+   * Reads the events of an account's calendar between two times, for its owner's morning brief, once they turn on
+   * Read for me for the credential (`watched`). Only the `intake` module calls it, never an agent.
+   */
+  readonly events?: (
+    source: Pick<WatchSource, "secret" | "signal">,
+    from: number,
+    to: number
+  ) => Promise<CalendarEvent[]>;
   /** Extracts source evidence from successful read tools; never drafts or other writes. */
   readonly observations?: (
     tool: string,
@@ -202,6 +211,14 @@ export interface Connector {
 }
 
 /** What a watch reads with: the time to read from, and the credential's secret or its MCP server. */
+/** An event of a person's calendar, for their morning brief. Times are ms. */
+export interface CalendarEvent {
+  readonly start: number;
+  readonly allDay: boolean;
+  readonly title: string;
+  readonly url: string | null;
+}
+
 export interface WatchSource {
   /** Read what came or went at this time or later, in milliseconds. */
   readonly since: number;
@@ -403,7 +420,8 @@ export class Integrations {
         address: connector.address ?? false,
         username: connector.username ?? null,
         guide: connector.guide ?? [],
-        watchable: connector.watch !== undefined,
+        watchable:
+          connector.watch !== undefined || connector.events !== undefined,
         client: connector.registered
           ? { clientId, changeable: admin && connector.clientKey !== "google" }
           : null,
@@ -745,7 +763,8 @@ export class Integrations {
     if (!row) {
       throw notFound();
     }
-    if (watched && !this.connector(row.integration).watch) {
+    const connector = this.connector(row.integration);
+    if (watched && !(connector.watch || connector.events)) {
       throw new HttpError(400, "Shadow cannot read this integration for you");
     }
     this.database
@@ -771,6 +790,42 @@ export class Integrations {
         ? [{ ...row, integrationName: connector.name }]
         : [];
     });
+  }
+
+  /**
+   * The events between two times in the calendars that the person lets Shadow read, the earliest first; none without
+   * such a calendar.
+   */
+  async events(
+    companyId: string,
+    ownerId: string,
+    from: number,
+    to: number,
+    signal?: AbortSignal
+  ): Promise<CalendarEvent[]> {
+    const rows = this.database
+      .query(
+        "SELECT id, integration FROM credential WHERE company_id = ? AND owner_id = ? AND watched = 1 AND deleted_at IS NULL ORDER BY created_at"
+      )
+      .all(companyId, ownerId) as { id: string; integration: string }[];
+    const events = await Promise.all(
+      rows.map((row) => {
+        const connector = this.catalog.find(({ id }) => id === row.integration);
+        if (!connector?.events) {
+          return [];
+        }
+        const credential = this.liveCredential(row.id);
+        return connector.events(
+          {
+            secret: () => this.secretOf(connector, credential),
+            ...(signal ? { signal } : {}),
+          },
+          from,
+          to
+        );
+      })
+    );
+    return events.flat().toSorted((a, b) => a.start - b.start);
   }
 
   /** Reads what a watched credential got and sent since `since`; it throws when the credential is not watched. */

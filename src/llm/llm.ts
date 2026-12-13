@@ -350,7 +350,14 @@ export class Llm {
         systemPrompt,
         messages: [{ role: "user", content: text, timestamp: Date.now() }],
       },
-      { reasoning: effort === "off" ? undefined : effort, signal }
+      {
+        reasoning: effort === "off" ? undefined : effort,
+        signal,
+        // The provider keeps its prompt cache by this key, so the calls of one person's work find their shared start.
+        ...(spend
+          ? { sessionId: `${spend.source}:${spend.userId ?? spend.companyId}` }
+          : {}),
+      }
     );
     if (spend) {
       this.record(spend, `${this.providerId}/${modelId}`, answer.usage);

@@ -48,14 +48,9 @@ export type {
   IntakeUpdate,
 } from "./following.ts";
 
-import { briefContext } from "./brief.ts";
+import { type Brief, renderBrief } from "./brief.ts";
 import { saveCheck } from "./future.ts";
-import {
-  LEDGER_SECTIONS,
-  Ledger,
-  type LedgerReaction,
-  MEETING_COVERAGE,
-} from "./ledger.ts";
+import { Ledger, type LedgerReaction } from "./ledger.ts";
 import {
   fallbackPlan,
   type MorningInput,
@@ -81,12 +76,11 @@ const BATCH = 1000;
 const BATCH_TEXT = 24_000;
 const BATCH_CONVERSATIONS = 6;
 const REVIEW_DELAY = 3 * DAY;
-/** The state of a ledger row by its check's state. */
-const LEDGER_STATES = {
-  open: "open",
-  resolved: "done",
-  stopped: "written_off",
-} as const;
+/** How many people intake works for at the same time, so one slow model call does not hold back the others. */
+const PEOPLE_AT_ONCE = 8;
+/** The most waiting updates and due nudges of one morning plan; more updates get a further plan, more nudges wait. */
+const MORNING_UPDATES = 20;
+const MORNING_NUDGES = 12;
 
 export type IntakeIntegrations = Pick<
   Integrations,
@@ -104,6 +98,7 @@ export type IntakeThreads = Pick<
   | "place"
   | "startAgentThread"
   | "learnedFor"
+  | "orchestrator"
 >;
 export type IntakeCompanies = Pick<
   Companies,
@@ -118,15 +113,17 @@ export type IntakeCompanies = Pick<
   | "factsOf"
 >;
 export type IntakeSearch = Pick<Indexer, "search">;
-/** What the morning review needs of other modules for the person's Morning brief. */
+/** What the morning review needs of other modules for the person's morning brief. */
 export interface IntakeMorning {
   /** The person's :ledger: reactions in the bot's copy of Slack, also the ones taken away. */
   reactions: (companyId: string, owner: User) => Promise<LedgerReaction[]>;
-  /**
-   * Starts the person's Morning brief with what the review found, in the background; it answers in its own thread
-   * and notifies the person.
-   */
-  brief: (companyId: string, owner: User, context: string) => Promise<void>;
+  /** The events from `from` to `to` of the calendars that the person lets Shadow read; none without one. */
+  events: (
+    companyId: string,
+    owner: User,
+    from: number,
+    to: number
+  ) => Promise<Brief["today"]>;
 }
 export type IntakeLlm = Pick<Llm, "complete">;
 
@@ -245,36 +242,48 @@ export class Intake {
     this.idle = idle.promise;
     try {
       const credentials = this.integrations.watched();
-      for (const credential of credentials) {
-        await this.collect(credential, now);
-      }
-      const people = new Map(
-        credentials.map((credential) => [
-          `${credential.companyId}:${credential.ownerId}`,
-          credential,
-        ])
+      const people = Map.groupBy(
+        credentials,
+        (credential) => `${credential.companyId}:${credential.ownerId}`
       );
-      for (const person of people.values()) {
-        const owner = this.owner(person.companyId, person.ownerId);
-        if (!owner) {
-          continue;
-        }
+      // Each person's work runs in its own order; the people run side by side.
+      await inParallel([...people.values()], PEOPLE_AT_ONCE, async (own) => {
+        const person = own[0]!;
         try {
-          await this.archives.maintain(person.companyId, owner);
+          for (const credential of own) {
+            await this.collect(credential, now);
+          }
+          const owner = this.owner(person.companyId, person.ownerId);
+          if (!owner) {
+            return;
+          }
+          try {
+            await this.archives.maintain(person.companyId, owner);
+          } catch (error) {
+            this.record(
+              "archives",
+              "archive.error",
+              person.companyId,
+              owner.id,
+              { error: String(error) },
+              now
+            );
+          }
+          await this.process(person.companyId, owner, now);
+          await this.reconcileSourceReads(person.companyId, owner, now);
+          await this.checkDue(person.companyId, owner, own, now);
         } catch (error) {
+          // One person's failure never stops the others; their work is tried again at the next tick.
           this.record(
-            "archives",
-            "archive.error",
+            "tick",
+            "tick.error",
             person.companyId,
-            owner.id,
+            person.ownerId,
             { error: String(error) },
             now
           );
         }
-        await this.process(person.companyId, owner, now);
-        await this.reconcileSourceReads(person.companyId, owner, now);
-        await this.checkDue(person.companyId, owner, credentials, now);
-      }
+      });
       await this.deliver(now, new Set(people.keys()));
     } finally {
       this.working = false;
@@ -973,8 +982,10 @@ export class Intake {
     credentials: WatchedCredential[],
     now: number
   ): Promise<void> {
+    // Only a time that a source states gets its own review. The other checks are read again when new messages
+    // arrive for them and in the morning plan, so their number does not add model calls.
     const due = this.openChecks(companyId, owner).filter(
-      (check) => check.reviewAt <= now
+      (check) => check.deadlineAt !== null && check.reviewAt <= now
     );
     if (!due.length) {
       return;
@@ -1096,11 +1107,12 @@ export class Intake {
       allowed.filter((delivery) => delivery.attention === "brief"),
       (delivery) => `${delivery.company_id}:${delivery.owner_id}`
     );
-    // Also for a person with nothing waiting, whose summary an earlier try may not have sent.
-    for (const person of enabled) {
+    // Also for a person with nothing waiting, whose brief an earlier try may not have sent. On Saturday and Sunday
+    // there is no review: what waits goes on Monday, and an urgent update still goes at once.
+    await inParallel([...enabled], PEOPLE_AT_ONCE, async (person) => {
       const [companyId, ownerId] = person.split(":") as [string, string];
       const zone = await this.zoneOf(companyId, ownerId);
-      if (localHour(now, zone) === 8) {
+      if (localHour(now, zone) === 8 && !weekend(now, zone)) {
         await this.morning(
           companyId,
           ownerId,
@@ -1109,7 +1121,7 @@ export class Intake {
           zone
         );
       }
-    }
+    });
     const eligible = allowed.filter(
       (delivery) =>
         delivery.attention !== "brief" &&
@@ -1154,10 +1166,10 @@ export class Intake {
   }
 
   /**
-   * The person's morning review, once a day: one plan groups every waiting brief update into matters, drops what the
-   * newest sources show handled or stale, and puts each matter into one thread as one message with its source files.
-   * The thread's agent works at once only on a matter whose plan names work; otherwise it reads the message when the
-   * person writes there. Then the person's own thread gets the morning summary with a notification.
+   * The person's morning review, once a day: one plan groups the waiting brief updates into matters, drops what the
+   * newest sources show handled or stale, closes the due checks that are handled, and puts each matter into one
+   * thread as one message with its source files. No agent starts. Then code writes the morning brief from what the
+   * review found and puts it in the person's orchestrator, with one notification.
    */
   private async morning(
     companyId: string,
@@ -1179,6 +1191,13 @@ export class Intake {
       return;
     }
     try {
+      this.ledger.importReactions(
+        companyId,
+        owner.id,
+        await this.morningPorts.reactions(companyId, owner),
+        now
+      );
+      this.expire(trace, companyId, owner, now);
       const nudges = this.dueNudges(companyId, owner, now);
       if (deliveries.length > 0 || nudges.length > 0) {
         await this.collectSources(
@@ -1195,11 +1214,21 @@ export class Intake {
         const waiting = deliveries.filter((delivery) =>
           this.deliveryAllowed(delivery)
         );
-        if (waiting.length > 0 || nudges.length > 0) {
+        // A plan reads a bounded number of updates; a person with more gets a further plan for the rest.
+        for (
+          let start = 0;
+          start < Math.max(waiting.length, 1);
+          start += MORNING_UPDATES
+        ) {
+          const updates = waiting.slice(start, start + MORNING_UPDATES);
+          const due = start === 0 ? nudges : [];
+          if (updates.length === 0 && due.length === 0) {
+            continue;
+          }
           const input = await this.morningInput(
             companyId,
-            waiting,
-            nudges,
+            updates,
+            due,
             owner,
             now,
             zone
@@ -1214,7 +1243,7 @@ export class Intake {
           await this.followPlan(
             trace,
             companyId,
-            waiting,
+            updates,
             owner,
             input,
             plan,
@@ -1222,17 +1251,10 @@ export class Intake {
           );
         }
       }
-      const nudged = this.nudge(trace, companyId, owner, now);
-      this.ledger.age(companyId, owner.id, now, zone);
-      this.ledger.importReactions(
-        companyId,
-        owner.id,
-        await this.morningPorts.reactions(companyId, owner),
-        now
-      );
-      await this.startBrief(trace, companyId, owner, now, zone);
-      // With nothing waiting and no nudge sent, a later update still goes this morning.
-      if (deliveries.length > 0 || nudged > 0) {
+      const nudged = this.nudge(trace, companyId, owner, nudges, now);
+      const sent = await this.sendBrief(trace, companyId, owner, now, zone);
+      // With nothing waiting, no nudge, and no brief, a later update still goes this morning.
+      if (deliveries.length > 0 || nudged > 0 || sent) {
         setSetting(this.database, doneKey, day);
       }
     } catch (error) {
@@ -1277,6 +1299,7 @@ export class Intake {
     zone: string
   ): Promise<MorningInput> {
     const originals = this.deliveryEvidence(deliveries, owner);
+    const fields = this.ledger.fields(companyId, owner.id);
     const targets = [
       ...new Set([
         ...deliveries.flatMap((delivery) =>
@@ -1341,6 +1364,8 @@ export class Intake {
         threadId,
         text,
         sourceIds,
+        kind: fields.get(id)?.section ?? "on_me",
+        owedBy: fields.get(id)?.owedBy ?? null,
       })),
       reminders: this.reminders
         .list(companyId, owner, owner.id)
@@ -1468,20 +1493,16 @@ export class Intake {
         now
       );
     }
-    // The lines of earlier tries this morning stay, so the one summary lists every matter.
-    const lines = [
-      ...(this.morningLines(trace, companyId, owner)?.lines ?? []),
-    ];
     for (const matter of plan.matters) {
       const line = await this.postMatter(matter, deliveries, owner, input, now);
       if (line) {
-        lines.push(line);
-        this.record(
+        // A matter with an ask or a deadline needs the person; the others are only new.
+        this.addLines(
           trace,
-          "morning.lines",
           companyId,
-          owner.id,
-          { summary: plan.summary, lines },
+          owner,
+          matter.ask || matter.due ? "needs" : "news",
+          [line],
           now
         );
       }
@@ -1489,44 +1510,125 @@ export class Intake {
   }
 
   /**
-   * Starts the person's Morning brief once a day, after the matters of the morning are in their threads: it gets the
-   * window since the last brief and the lines of this morning, which list every matter and due nudge.
+   * Writes the person's morning brief once a day, after the matters of the morning are in their threads, and puts it
+   * in their orchestrator with a notification, which also reaches them in Slack. Returns whether a brief went; with
+   * nothing new, needed, or closed, none goes.
    */
-  private async startBrief(
+  private async sendBrief(
     trace: string,
     companyId: string,
     owner: User,
     now: number,
     zone: string
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (this.audit.last(trace, "morning.brief", companyId, owner.id)) {
+      return true;
+    }
+    const lines = this.morningLines(trace, companyId, owner);
+    const open = this.following
+      .list(companyId, owner)
+      .filter((check) => check.state === "open");
+    const waiting = open
+      .filter((check) => check.section === "waiting")
+      .map((check) => ({
+        owedBy: check.owedBy,
+        text: check.text,
+        since: check.firstAskedAt ?? check.updatedAt,
+      }))
+      .toSorted((a, b) => a.since - b.since);
+    const text = renderBrief({
+      now,
+      zone,
+      ...lines,
+      // The calendar only adds to a brief: its failure never holds the brief back.
+      today:
+        lines.needs.length || lines.news.length || lines.closed.length
+          ? await this.morningPorts
+              .events(companyId, owner, now, now + 16 * 60 * 60_000)
+              .catch(() => [])
+          : [],
+      waiting,
+      older: Math.max(0, open.length - waiting.length - lines.needs.length),
+    });
+    if (text === null) {
+      return false;
+    }
+    await this.threads.observe(
+      await this.threads.orchestrator(companyId, owner),
+      text,
+      `${trace}:brief`,
+      owner,
+      true
+    );
+    this.record(
+      trace,
+      "morning.brief",
+      companyId,
+      owner.id,
+      {
+        needs: lines.needs.length,
+        news: lines.news.length,
+        closed: lines.closed.length,
+      },
+      now
+    );
+    return true;
+  }
+
+  /** The lines of this morning's brief so far; the lines of earlier tries stay, so the one brief has every matter. */
+  private morningLines(trace: string, companyId: string, owner: User) {
+    return (
+      (this.audit.last(trace, "morning.lines", companyId, owner.id) as
+        | Pick<Brief, "needs" | "news" | "closed">
+        | undefined) ?? { needs: [], news: [], closed: [] }
+    );
+  }
+
+  private addLines(
+    trace: string,
+    companyId: string,
+    owner: User,
+    part: "needs" | "news" | "closed",
+    lines: readonly string[],
+    now: number
+  ): void {
+    if (lines.length === 0) {
       return;
     }
-    const posted = this.morningLines(trace, companyId, owner);
-    const last = this.ledger.lastBrief(companyId, owner.id);
-    await this.morningPorts.brief(
+    const before = this.morningLines(trace, companyId, owner);
+    this.record(
+      trace,
+      "morning.lines",
+      companyId,
+      owner.id,
+      { ...before, [part]: [...before[part], ...lines] },
+      now
+    );
+  }
+
+  /** Closes the person's checks that did not move for 14 days, and keeps their lines for this morning's brief. */
+  private expire(
+    trace: string,
+    companyId: string,
+    owner: User,
+    now: number
+  ): void {
+    const titles = this.following.threadTitles(companyId, owner);
+    const expired = this.ledger.expire(companyId, owner.id, now);
+    for (const check of expired) {
+      this.record(check.id, "check.expired", companyId, owner.id, {}, now);
+    }
+    this.addLines(
+      trace,
       companyId,
       owner,
-      briefContext({
-        windowStart: last?.windowEnd ?? now - DAY,
-        now,
-        zone,
-        summary: posted?.summary ?? "",
-        lines: posted?.lines ?? [],
-      })
+      "closed",
+      expired.map((check) => checkLine(check, titles)),
+      now
     );
-    this.record(trace, "morning.brief", companyId, owner.id, {
-      lines: posted?.lines.length ?? 0,
-    });
   }
 
-  private morningLines(trace: string, companyId: string, owner: User) {
-    return this.audit.last(trace, "morning.lines", companyId, owner.id) as
-      | { summary: string; lines: string[] }
-      | undefined;
-  }
-
-  /** Puts one matter of the morning plan into its thread and gives its line for the morning summary. */
+  /** Puts one matter of the morning plan into its thread and gives its line for the morning brief. */
   private async postMatter(
     matter: MorningMatter,
     deliveries: Delivery[],
@@ -1607,9 +1709,7 @@ export class Intake {
       },
       now
     );
-    return matter.line
-      ? `- [${thread.title}](thread:${thread.id}): ${matter.line}`
-      : null;
+    return `[${thread.title}](thread:${thread.id}): ${matter.line}`;
   }
 
   /**
@@ -1654,17 +1754,25 @@ export class Intake {
       .run(now + NUDGE_AFTER, id);
   }
 
-  /** The open checks of what the person must do whose nudge is due. */
+  /**
+   * The open checks whose nudge is due, the longest due first, at most `MORNING_NUDGES` a morning; the others are due
+   * the next morning. Every open check takes part: a new one is due at its first morning.
+   */
   private dueNudges(
     companyId: string,
     owner: User,
     now: number
   ): FutureCheck[] {
+    this.database
+      .query(
+        "UPDATE intake_check SET nudge_at=coalesce(first_asked_at,revised_at) WHERE company_id=? AND owner_id=? AND state='open' AND deleted_at IS NULL AND nudge_at IS NULL"
+      )
+      .run(companyId, owner.id);
     const due = this.database
       .query(
-        "SELECT id FROM intake_check WHERE company_id=? AND owner_id=? AND state='open' AND deleted_at IS NULL AND nudge_at IS NOT NULL AND nudge_at<=?"
+        "SELECT id FROM intake_check WHERE company_id=? AND owner_id=? AND state='open' AND deleted_at IS NULL AND nudge_at<=? ORDER BY nudge_at,id LIMIT ?"
       )
-      .all(companyId, owner.id, now) as { id: string }[];
+      .all(companyId, owner.id, now, MORNING_NUDGES) as { id: string }[];
     const open = new Map(
       this.openChecks(companyId, owner).map((check) => [check.id, check])
     );
@@ -1672,43 +1780,38 @@ export class Intake {
   }
 
   /**
-   * Adds a line to this morning's summary for each check that is still due after the morning plan closed what is
-   * handled or has its own reminder, and nudges it again in 2 days.
+   * Adds a line to this morning's brief for each due check of what the person must do that is still open after the
+   * morning plan closed what is handled, and makes each due check due again in 2 days.
    */
   private nudge(
     trace: string,
     companyId: string,
     owner: User,
+    due: readonly FutureCheck[],
     now: number
   ): number {
-    const titles = new Map(
-      privateThreads(this.companies, companyId, owner).map((thread) => [
-        thread.id,
-        thread.title,
-      ])
+    const open = new Set(
+      this.openChecks(companyId, owner).map((check) => check.id)
     );
-    const nudged = this.dueNudges(companyId, owner, now).map((check) => {
-      const title = check.threadId ? titles.get(check.threadId) : undefined;
-      return {
-        id: check.id,
-        line: title
-          ? `- [${title}](thread:${check.threadId}): ${check.text}`
-          : `- ${check.text}`,
-      };
-    });
+    const nudged = due.filter((check) => open.has(check.id));
     if (nudged.length === 0) {
       return 0;
     }
-    const posted = this.morningLines(trace, companyId, owner);
-    this.record(
+    const titles = this.following.threadTitles(companyId, owner);
+    const fields = this.ledger.fields(companyId, owner.id);
+    this.addLines(
       trace,
-      "morning.lines",
       companyId,
-      owner.id,
-      {
-        summary: posted?.summary ?? "",
-        lines: [...(posted?.lines ?? []), ...nudged.map((each) => each.line)],
-      },
+      owner,
+      "needs",
+      nudged
+        .filter((check) => fields.get(check.id)?.section !== "waiting")
+        .map((check) =>
+          checkLine(
+            { ...check, sourceUrl: fields.get(check.id)?.sourceUrl ?? null },
+            titles
+          )
+        ),
       now
     );
     for (const { id } of nudged) {
@@ -2549,21 +2652,6 @@ export class Intake {
       }
       return { user, thread };
     };
-    // The ledger is the person's own: only a turn that answers them reads or writes it.
-    const ledgerActor = async (
-      conversationId: Parameters<Threads["requester"]>[1]
-    ) => {
-      const asked = await actor(conversationId);
-      if (!asked) {
-        throw new Error(
-          "This turn answers no person, so it has no ledger. Use the ledger only in a person's own turn."
-        );
-      }
-      return asked;
-    };
-    const text = (value: unknown) => ({
-      output: [{ type: "text" as const, text: JSON.stringify(value) }],
-    });
     return [
       defineTool({
         name: "intake_read",
@@ -2597,217 +2685,6 @@ export class Intake {
               },
             ],
           };
-        },
-      }),
-      defineTool({
-        name: "intake_ledger_read",
-        description:
-          "Read your ledger: each row has its #ref, text, state, section (on_me A, waiting B, dropped C, decision E), owedBy, bucket, whyMine, needsYou, client, due and aging times (ms), source, a link (a thread or the source), and its newest History lines. Fetch the rows again before you change one. Reading changes nothing.",
-        parameters: Type.Object({
-          state: Type.Optional(
-            Type.Union([
-              Type.Literal("open"),
-              Type.Literal("closed"),
-              Type.Literal("all"),
-            ])
-          ),
-        }),
-        replay: "safe",
-        execute: async ({ state = "open" }, api) => {
-          const { user } = await ledgerActor(api.conversationId);
-          const rows = this.following
-            .list(companyId, user)
-            .filter(
-              (row) =>
-                state === "all" || (state === "open") === (row.state === "open")
-            )
-            .toSorted((a, b) => a.ref - b.ref);
-          const notes = this.ledger.notes(
-            companyId,
-            user.id,
-            rows.map((row) => row.id)
-          );
-          return text(
-            rows.map((row) => ({
-              id: row.id,
-              ref: row.ref,
-              text: row.text,
-              state: LEDGER_STATES[row.state],
-              section: row.section,
-              owedBy: row.owedBy,
-              bucket: row.bucket,
-              whyMine: row.whyMine,
-              needsYou: row.needsYou,
-              client: row.client,
-              evidenceKind: row.evidenceKind,
-              sourceType: row.sourceType,
-              link: row.threadId ? `thread:${row.threadId}` : row.sourceUrl,
-              sourceUrl: row.sourceUrl,
-              firstAskedAt: row.firstAskedAt,
-              dueAt: row.dueAt,
-              lastMovementAt: row.lastMovementAt,
-              lastChasedAt: row.lastChasedAt,
-              movedToCAt: row.movedToCAt,
-              parkedUntil: row.parkedUntil,
-              closedAt: row.closedAt,
-              meetingId: row.meetingId,
-              history: notes.get(row.id),
-            }))
-          );
-        },
-      }),
-      defineTool({
-        name: "intake_ledger_save",
-        description:
-          "Make or change one row of your ledger. Without id it makes a row, unless an open row has the same sourceUrl, which it changes instead. Every call needs note, the History line: what changed and the evidence. state done closes the row, written_off closes it without success, open opens it again. movement=true sets the last movement to now. Times are ISO dates or times. Only your own turns write your ledger.",
-        parameters: Type.Object({
-          id: Type.Optional(Type.String()),
-          text: Type.Optional(Type.String()),
-          section: Type.Optional(
-            Type.Union(LEDGER_SECTIONS.map((section) => Type.Literal(section)))
-          ),
-          owedBy: Type.Optional(Type.Union([Type.String(), Type.Null()])),
-          bucket: Type.Optional(
-            Type.Union([
-              Type.Literal("today"),
-              Type.Literal("week"),
-              Type.Literal("parked"),
-              Type.Null(),
-            ])
-          ),
-          whyMine: Type.Optional(
-            Type.Union([
-              Type.Literal("promise"),
-              Type.Literal("direct_ask"),
-              Type.Literal("reply_owed"),
-              Type.Literal("blocking_decision"),
-              Type.Null(),
-            ])
-          ),
-          needsYou: Type.Optional(Type.Boolean()),
-          client: Type.Optional(Type.Union([Type.String(), Type.Null()])),
-          evidenceKind: Type.Optional(
-            Type.Union([
-              Type.Literal("direct"),
-              Type.Literal("transcript"),
-              Type.Literal("notes_page"),
-              Type.Literal("summary"),
-              Type.Null(),
-            ])
-          ),
-          sourceUrl: Type.Optional(Type.Union([Type.String(), Type.Null()])),
-          sourceType: Type.Optional(
-            Type.Union([
-              Type.Literal("slack"),
-              Type.Literal("email"),
-              Type.Literal("meeting"),
-              Type.Literal("calendar"),
-              Type.Literal("dictation"),
-              Type.Literal("notion"),
-              Type.Literal("linear"),
-              Type.Null(),
-            ])
-          ),
-          firstAskedAt: Type.Optional(Type.Union([Type.String(), Type.Null()])),
-          dueAt: Type.Optional(Type.Union([Type.String(), Type.Null()])),
-          lastChasedAt: Type.Optional(Type.Union([Type.String(), Type.Null()])),
-          parkedUntil: Type.Optional(Type.Union([Type.String(), Type.Null()])),
-          meetingId: Type.Optional(Type.Union([Type.String(), Type.Null()])),
-          state: Type.Optional(
-            Type.Union([
-              Type.Literal("open"),
-              Type.Literal("done"),
-              Type.Literal("written_off"),
-            ])
-          ),
-          movement: Type.Optional(Type.Boolean()),
-          note: Type.String(),
-        }),
-        replay: "safe",
-        execute: async (change, api) => {
-          const { user } = await ledgerActor(api.conversationId);
-          const id = this.ledger.save(companyId, user.id, change);
-          const row = this.following
-            .list(companyId, user)
-            .find((each) => each.id === id);
-          return text({ id, ref: row?.ref ?? null });
-        },
-      }),
-      defineTool({
-        name: "intake_meetings_read",
-        description:
-          "Read the meetings that your Morning brief kept since a time (ISO), with their coverage, decisions, open questions, and the refs of the ledger rows they opened.",
-        parameters: Type.Object({ since: Type.String() }),
-        replay: "safe",
-        execute: async ({ since }, api) => {
-          const { user } = await ledgerActor(api.conversationId);
-          const from = Date.parse(since);
-          if (!Number.isFinite(from)) {
-            throw new Error("since is an ISO date or time");
-          }
-          return text(this.ledger.meetings(companyId, user.id, from));
-        },
-      }),
-      defineTool({
-        name: "intake_meeting_save",
-        description: `Keep one meeting that you attended, by its calendar event id; saving the same event again changes it. coverage is one of ${MEETING_COVERAGE.join(", ")}. Returns its id, the meetingId of the ledger rows it opens.`,
-        parameters: Type.Object({
-          eventId: Type.String(),
-          title: Type.String(),
-          startAt: Type.String(),
-          endAt: Type.Optional(Type.Union([Type.String(), Type.Null()])),
-          coverage: Type.Union(
-            MEETING_COVERAGE.map((coverage) => Type.Literal(coverage))
-          ),
-          series: Type.Optional(Type.String()),
-          eventUrl: Type.Optional(Type.String()),
-          transcriptUrl: Type.Optional(Type.String()),
-          secondSourceUrl: Type.Optional(Type.String()),
-          notesUrl: Type.Optional(Type.String()),
-          purpose: Type.Optional(Type.String()),
-          decisions: Type.Optional(Type.String()),
-          openQuestions: Type.Optional(Type.String()),
-          gaps: Type.Optional(Type.String()),
-          topicDiff: Type.Optional(Type.String()),
-          external: Type.Optional(Type.Boolean()),
-          client: Type.Optional(Type.String()),
-          channelChecked: Type.Optional(Type.String()),
-        }),
-        replay: "safe",
-        execute: async (meeting, api) => {
-          const { user } = await ledgerActor(api.conversationId);
-          return text({
-            id: this.ledger.saveMeeting(companyId, user.id, meeting),
-          });
-        },
-      }),
-      defineTool({
-        name: "intake_brief_log",
-        description:
-          "Log one run of your Morning brief: its window (ISO), the time zone, what it could only skim or did not cover, and the ledger refs in the order the brief shows them. The next brief starts at this window's end.",
-        parameters: Type.Object({
-          windowStart: Type.String(),
-          windowEnd: Type.String(),
-          zone: Type.String(),
-          notCovered: Type.String(),
-          printedRefs: Type.Array(Type.Number()),
-        }),
-        replay: "safe",
-        execute: async (log, api) => {
-          const { user } = await ledgerActor(api.conversationId);
-          const windowStart = Date.parse(log.windowStart);
-          const windowEnd = Date.parse(log.windowEnd);
-          if (!(Number.isFinite(windowStart) && Number.isFinite(windowEnd))) {
-            throw new Error("The window is two ISO times");
-          }
-          this.ledger.logBrief(companyId, user.id, {
-            windowStart,
-            windowEnd,
-            zone: log.zone,
-            notCovered: log.notCovered,
-            printedRefs: log.printedRefs,
-          });
-          return text({ logged: true });
         },
       }),
       defineTool({
@@ -2888,4 +2765,40 @@ function sourceLink(item: Evidence): string {
   return item.url && /^(https?:\/\/|thread:)/.test(item.url)
     ? `[${label}](${item.url})`
     : label;
+}
+
+/** A check's line in the morning brief, with the thread that it opens, else its source. */
+function checkLine(
+  check: { text: string; threadId: string | null; sourceUrl: string | null },
+  titles: Map<string, string>
+): string {
+  const title = check.threadId ? titles.get(check.threadId) : undefined;
+  if (title) {
+    return `[${title}](thread:${check.threadId}): ${check.text}`;
+  }
+  return check.sourceUrl ? `[${check.text}](${check.sourceUrl})` : check.text;
+}
+
+/** Whether the day of `now` in `zone` is a Saturday or a Sunday. */
+function weekend(now: number, zone: string): boolean {
+  const weekday = new Date(`${localDay(now, zone)}T00:00:00Z`).getUTCDay();
+  return weekday === 0 || weekday === 6;
+}
+
+/** Does `work` for every item, at most `limit` at the same time; `work` handles its own failures. */
+async function inParallel<Item>(
+  items: readonly Item[],
+  limit: number,
+  work: (item: Item) => Promise<void>
+): Promise<void> {
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (next < items.length) {
+        const item = items[next]!;
+        next += 1;
+        await work(item);
+      }
+    })
+  );
 }

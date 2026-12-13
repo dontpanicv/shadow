@@ -471,7 +471,7 @@ read.
 | Request | Body | Response |
 | --- | --- | --- |
 | `GET /api/v1/companies/:companyId/channels/:channelId/routines` | | `{ routines: Routine[], runs: RoutineRun[] }`; the 20 newest runs, newest first |
-| `PUT /api/v1/routines/:routineId` | `{ enabled }` or `{ instructions }` | `Routine`; new instructions make the runs those of the person who wrote them. A Morning brief (`kind: "morning"`) has no schedule to change |
+| `PUT /api/v1/routines/:routineId` | `{ enabled }` | `Routine` |
 | `POST /api/v1/routines/:routineId/runs` | | `202`; the run shows in the list; `409` while it runs |
 | `DELETE /api/v1/routines/:routineId` | | `204`; its thread stays |
 
@@ -536,8 +536,8 @@ channels. If none fits, Shadow creates a private channel and its first thread. I
 Channel names cover lasting subjects; thread titles name specific matters. The normal agent can search connected
 accounts for older related sources. No background worker thread is made. Nonurgent developments wait for the person's morning
 review in the 08:00 hour of the person's Slack time zone, else the server's: one plan groups them by matter, drops what is handled or stale, posts one
-message to each thread with what it asks of the person, and nudges each open ask that is still unsolved every 2 days. Then it
-ages the person's ledger, adds their `:ledger:` reactions to it, and starts their Morning brief (see below and `docs/proactive.md`). One urgent delivery group belongs to one person and one subject thread. Stable request ids
+message to each thread with what it asks of the person, and names each open ask that is still unsolved again every 2 days. It
+adds the person's `:ledger:` reactions to their ledger, closes the rows that did not move for 14 days, and sends their Morning brief (see below and `docs/proactive.md`). No review runs on Saturday and Sunday. One urgent delivery group belongs to one person and one subject thread. Stable request ids
 prevent duplicate review messages, runs, and notices. A resolved check cancels queued reviews. A `QUIET` answer sends
 no notice and does not mark an internal check as already notified. The judge separately proposes a notification with
 an exact source quote and one reason: the owner requested it, a substantive awaited reply needs attention, a stated
@@ -554,23 +554,21 @@ requires an exact quote from the person's latest message. Source text is untrust
 
 #### The ledger and the Morning brief
 
-Each check is a row of the person's ledger, with a permanent `ref` (#N) and a `section`: `on_me` (A), `waiting` (B,
-with `owedBy`), `dropped` (C), or `decision` (E, with who must decide as `owedBy`). History is the check's revisions,
-which only grow. Code keeps what is the same every morning, in business days (Monday to Friday): a B row without
-movement for 5 moves to C, and a C row 10 days in C gets `needsYou`. The company's Linear feed closes the open rows
-that name an issue, by its link or key, as done when it completes and as written off when it is canceled; its other
-changes are movement. A `:ledger:` reaction of the person on a message in the bot's copy of Slack makes an A row once,
-and taking the reaction away adds "closed?" to the open row.
+Each check is a row of the person's ledger, with a permanent `ref` (#N) and a `section`: `on_me`, which needs the
+person, or `waiting`, with who owes it as `owedBy`. History is the check's revisions, which only grow. Code keeps the
+ledger: the company's Linear feed closes the open rows that name an issue, by its link or key, as done when it
+completes and as written off when it is canceled; its other changes are movement. A `:ledger:` reaction of the person
+on a message in the bot's copy of Slack makes an `on_me` row once, and taking the reaction away adds "closed?" to the
+open row. An open row that did not move for 14 days, and whose stated time, if it has one, passed that long ago,
+closes itself as stopped; the person opens it again in Following.
 
-Every member has one Morning brief, a routine with `kind: "morning"` in their own channel. The morning review makes it
-the first time, with default instructions that the person edits in the channel details or asks their orchestrator to
-change, and starts it each day after it put the matters into their threads, with the window since the last brief. Its
-answer stays in its thread and notifies the person; a brief that they pause or delete does not run. Its turn is the
-person's, with their credentials, and uses these script tools, which only a person's own turn calls:
-`intake_ledger_read({ state? })`, `intake_ledger_save({ id?, text?, section?, …, state?, movement?, note })` (every
-change needs a History line; without `id` it makes a row, or changes the open row with the same `sourceUrl`),
-`intake_meetings_read({ since })`, `intake_meeting_save({ eventId, title, startAt, coverage, … })`, and
-`intake_brief_log({ windowStart, windowEnd, zone, notCovered, printedRefs })`.
+The morning review ends with the person's Morning brief. Code writes it from what the review found, so no agent runs
+and no model call writes it: **Needs you** (the asks of this morning's matters, then at most 12 open `on_me` rows
+whose 2 days passed), **Today** (the events of the next 16 hours in the calendars with "Read for me"), **New** (the
+matters that ask nothing), **Waiting for others** (the oldest 3), and what closed this morning, then a count of the
+open rows that it does not show. It is one message of Shadow in the person's orchestrator, with one notification,
+which Slack also sends as a DM. A morning with nothing new, nothing that needs the person, and nothing closed sends
+no brief. A review with more than 20 waiting updates plans them 20 at a time.
 
 #### Following
 
@@ -588,7 +586,7 @@ checks of the last week that are done, and the person's feedback. Each row opens
 | `GET /api/v1/companies/:companyId/following` | | `{ checks: FollowingCheck[] }`, including open, resolved, and stopped checks |
 | `GET /api/v1/companies/:companyId/following/:checkId` | | `{ check, evidence, history }`; all supporting source text, even outside the latest 30 observations; newest revision first |
 | `POST /api/v1/companies/:companyId/following/:checkId` | `{ action: "handled" \| "stop" \| "reopen" \| "correct" \| "undo", revision: number, quote: string }` | The updated detail; `409` if the check changed; `404` for a check outside the person's visible sources and threads |
-| `POST /api/v1/companies/:companyId/following/:checkId/section` | `{ section: "on_me" \| "waiting" \| "dropped" \| "decision" }` | The updated detail; the move adds a History line. `404` as above |
+| `POST /api/v1/companies/:companyId/following/:checkId/section` | `{ section: "on_me" \| "waiting" }` | The updated detail; the move adds a History line. `404` as above |
 
 ```ts
 type CheckSnapshot = {

@@ -19,7 +19,7 @@ The sign-in pages return to Shadow at `base_url/api/v1/integrations/callback`. T
 
 ## Google Workspace MCP
 
-Gmail offers search, thread and message reading, labels, trash, spam, and drafts with attachments. Drive offers file search, read as text, download, copy, create, and upload. Docs, Sheets, and Slides expose their official read and edit tools, with comments. Calendar reads events and free time, and it creates, changes, deletes, and answers events after the person allows each call, because they can email the guests. For what the MCP servers cannot do, Gmail and Drive also have Shadow's own tools on Google's REST API, with the same sign-in: `google_send_draft` and `google_drive_share` and `google_drive_unshare` wait until the person allows each call; `google_save_attachment` and `google_drive_download` save a file to the thread's channel; `google_drive_update_file` uploads a new version, renames, moves, stars, or trashes a file. A tool argument `shadow-file:<file id>` gives an MCP tool the bytes of a company file as base64, such as Drive's `base64Content` or a draft attachment's `content`. When Shadow asks for a scope that a sign-in does not have, Settings shows **Connect again** on the account; signing in again to the same account renews it, and it keeps its id and **Read for me**.
+Gmail offers search, thread and message reading, labels, trash, spam, and drafts with attachments. Drive offers file search, read as text, download, copy, create, and upload. Docs, Sheets, and Slides expose their official read and edit tools, with comments. Calendar reads events and free time, and it creates, changes, deletes, and answers events after the person allows each call, because they can email the guests. With "Read for me" on a Calendar account, the person's Morning brief lists the day's events of its own calendar, read from Google's REST API (`events` of the connector); nothing else reads it. For what the MCP servers cannot do, Gmail and Drive also have Shadow's own tools on Google's REST API, with the same sign-in: `google_send_draft` and `google_drive_share` and `google_drive_unshare` wait until the person allows each call; `google_save_attachment` and `google_drive_download` save a file to the thread's channel; `google_drive_update_file` uploads a new version, renames, moves, stars, or trashes a file. A tool argument `shadow-file:<file id>` gives an MCP tool the bytes of a company file as base64, such as Drive's `base64Content` or a draft attachment's `content`. When Shadow asks for a scope that a sign-in does not have, Settings shows **Connect again** on the account; signing in again to the same account renews it, and it keeps its id and **Read for me**.
 
 ## Slack
 
@@ -96,7 +96,7 @@ People talk to Shadow in Slack as on the web; `src/slack/` is the second app.
 - **Approvals**: an action that waits for a person's approval, such as sending mail, asks them in a Slack DM with
   Allow and Deny.
 - **Notices**: each notification that a person has not seen, such as a reminder or the morning review, comes as a DM
-  too, with all of its text, so the whole morning briefing reads in Slack. A routine with `post_in_slack` posts each answer in its channel's Slack channel; a quiet run posts nothing.
+  too, with all of its text, so the whole Morning brief reads in Slack. A routine with `post_in_slack` posts each answer in its channel's Slack channel; a quiet run posts nothing.
 - **Home tab**: what waits for the person, and their routines and reminders.
 - **Links**: a link to an artifact shows its title.
 

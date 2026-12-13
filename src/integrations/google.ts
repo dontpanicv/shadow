@@ -1,6 +1,7 @@
 import { type Static, type TSchema, Type } from "@earendil-works/pi-ai";
 import { localDay } from "../platform/time.ts";
 import type {
+  CalendarEvent,
   Connector,
   ConnectorTool,
   FileOf,
@@ -14,6 +15,8 @@ const SCOPE = "https://www.googleapis.com/auth/";
 const GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me";
 const DRIVE = "https://www.googleapis.com/drive/v3/files";
 const DRIVE_UPLOAD = "https://www.googleapis.com/upload/drive/v3/files";
+const CALENDAR =
+  "https://www.googleapis.com/calendar/v3/calendars/primary/events";
 const GOOGLE_TYPE = "application/vnd.google-apps.";
 
 /**
@@ -114,6 +117,8 @@ export function googleConnectors(
       ...(service.id === "google" ? { watch: watchGmail } : {}),
       ...(service.id === "google_calendar"
         ? {
+            events: (source, from, to) =>
+              calendarEvents(fetch, source, from, to),
             // They can email the guests.
             approvedTools: [
               "create_event",
@@ -599,6 +604,49 @@ interface GmailThread {
 }
 
 /** Reads new mail through Google's Gmail MCP server for the account's owner. */
+/** The events of the account's own calendar between two times that are not cancelled and that it did not decline. */
+async function calendarEvents(
+  fetch: typeof globalThis.fetch,
+  source: Pick<WatchSource, "secret" | "signal">,
+  from: number,
+  to: number
+): Promise<CalendarEvent[]> {
+  const query = new URLSearchParams({
+    timeMin: new Date(from).toISOString(),
+    timeMax: new Date(to).toISOString(),
+    singleEvents: "true",
+    orderBy: "startTime",
+    maxResults: "50",
+  });
+  const { items = [] } = await googleJson<{
+    items?: {
+      status?: string;
+      summary?: string;
+      htmlLink?: string;
+      start?: { dateTime?: string; date?: string };
+      attendees?: { self?: boolean; responseStatus?: string }[];
+    }[];
+  }>(fetch, await source.secret(), `${CALENDAR}?${query}`, {
+    signal: source.signal,
+  });
+  return items.flatMap((event) => {
+    const start = event.start?.dateTime ?? event.start?.date;
+    const declined = event.attendees?.some(
+      (guest) => guest.self && guest.responseStatus === "declined"
+    );
+    return start && event.status !== "cancelled" && !declined
+      ? [
+          {
+            start: Date.parse(start),
+            allDay: event.start?.dateTime === undefined,
+            title: event.summary?.trim() || "Busy",
+            url: event.htmlLink ?? null,
+          },
+        ]
+      : [];
+  });
+}
+
 export async function watchGmail(source: WatchSource): Promise<WatchedItem[]> {
   const saved = (source.checkpoint?.value ?? {}) as {
     pageToken?: string;

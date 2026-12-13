@@ -14,8 +14,10 @@ server, with no cloud service between your company and its data.
   shadow keeps the useful context and files it with the matter it belongs to, so you do not read every message to
   know what is happening.
 - **It keeps track of what is asked of you.** Your shadow follows each open matter. When a customer has 30 days to
-  reply, it checks again on day 30. Each morning it groups what changed by matter and sends you one summary. It nudges
-  you about an open ask every 2 days until you deal with it, or say that it is done or someone else's.
+  reply, it checks again on day 30. Each working morning it groups what changed by matter and sends you one short brief, in
+  Shadow and as a Slack DM: what needs you, today's meetings, what is new, and what others owe you. It names an open
+  ask again every 2 days until you deal with it, or say that it is done or someone else's; an ask that does not move
+  for 14 days closes itself.
 - **It helps you do the work, when you ask.** Ask for research, an analysis, a draft reply, or a document. Your shadow
   searches mail, Slack, and files, browses the web, and builds pages and small apps. It asks you before it sends
   mail or a message as you.
@@ -96,11 +98,13 @@ agent has its normal tools and can find older related mail and tickets.
 
 The clock also starts work. A stated response period gets a durable check. When it is due, Shadow reads fresh source
 evidence before it decides whether you need to know. An acknowledgement does not count as an answer. A promise
-without a date gets an internal review, with no claim that a deadline was missed.
+without a date stays in your Morning brief every 2 days, with no claim that a deadline was missed.
 
 - **Urgent developments** are posted at once.
-- **The others wait for the morning review** in the 08:00 hour of the person's time zone, as their Slack profile gives it, else the server's. One plan groups them by matter, posts
-  one message to each thread, and sends you one summary with a notification.
+- **The others wait for the morning review** in the 08:00 hour of the person's time zone, as their Slack profile gives it, else the server's. One plan groups them by matter and posts
+  one message to each thread. Then code writes your Morning brief from that, without an agent: one message with a
+  notification, also as a Slack DM, or nothing on a morning without news. Turn on "Read for me" for Google Calendar
+  to get today's meetings in it. No review runs on Saturday and Sunday.
 - **A separate notification** needs exact source evidence: you asked for it, an awaited reply needs attention, a
   stated time arrived, or preparation helps now. Shadow checks the latest source first. Normal messages, mentions,
   and an hour without a reply are not reasons alone.

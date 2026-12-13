@@ -47,7 +47,6 @@ const plan = (
   matters: MorningMatter[],
   dropped: { id: string; reason: string }[] = []
 ) => ({
-  summary: "Morning",
   matters,
   dropped,
   closed: [],
@@ -87,21 +86,16 @@ test("a morning plan places every update once, in a given thread or channel", ()
   ).toThrow("needs its message");
 });
 
-test("the summary names only matters with an ask or a deadline, and asks may be problems, not only requests", async () => {
+test("every matter has a plain line: its own, else its ask, else its title", async () => {
   const lines = async (matters: MorningMatter[]) =>
     (
       await planMorning(async () => JSON.stringify(plan(matters)), input)
     ).matters.map((each) => each.line);
-  expect(await lines([matter()])).toEqual([""]);
-  expect(await lines([matter({ ask: "Look at why the logs fail" })])).toEqual([
-    "Logs arrived",
-  ]);
+  expect(await lines([matter()])).toEqual(["Logs arrived"]);
   expect(
     await lines([matter({ ask: "Look at why the logs fail", line: "" })])
   ).toEqual(["Look at why the logs fail"]);
-  expect(await lines([matter({ due: "2026-11-11T09:00:00+01:00" })])).toEqual([
-    "Logs arrived",
-  ]);
+  expect(await lines([matter({ line: " " })])).toEqual(["Logs"]);
   const prompts: string[] = [];
   await planMorning(async (system) => {
     prompts.push(system);
@@ -111,7 +105,7 @@ test("the summary names only matters with an ask or a deadline, and asks may be 
   expect(prompts[0]).toContain("When in doubt, set the ask");
 });
 
-test("without a model plan every matter keeps its summary line and no nudge closes", () => {
+test("without a model plan every matter keeps its title as its line and no nudge closes", () => {
   const fallback = validateMorningPlan(fallbackPlan(input), input);
   expect(fallback.matters.map((each) => each.line)).toEqual(["Logs", "Logs"]);
   expect(fallback.closed).toEqual([]);
@@ -120,20 +114,37 @@ test("without a model plan every matter keeps its summary line and no nudge clos
 test("a morning plan leaves out a matter without updates, as Shadow lists the nudges itself", () => {
   const due = {
     ...input,
-    nudges: [{ id: "n", threadId: "thread", text: "Reply", sourceIds: [] }],
+    nudges: [
+      {
+        id: "n",
+        threadId: "thread",
+        text: "Reply",
+        sourceIds: [],
+        kind: "on_me" as const,
+        owedBy: null,
+      },
+    ],
   };
   const checked = validateMorningPlan(
     plan([matter(), matter({ updates: [], title: "Reply" })]),
     due
   );
   expect(checked.matters.map((each) => each.title)).toEqual(["Logs"]);
-  expect(fallbackPlan(due).summary).toBe("");
 });
 
 test("a morning plan closes only a nudge that is due, as resolved or stopped", () => {
   const due = {
     ...input,
-    nudges: [{ id: "n", threadId: null, text: "Reply", sourceIds: [] }],
+    nudges: [
+      {
+        id: "n",
+        threadId: null,
+        text: "Reply",
+        sourceIds: [],
+        kind: "waiting" as const,
+        owedBy: "Bob",
+      },
+    ],
   };
   const closed = (id: string, state: string) =>
     ({

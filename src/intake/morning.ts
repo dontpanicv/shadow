@@ -28,8 +28,14 @@ export interface MorningInput {
   threads: AssessmentInput["threads"];
   channels: AssessmentInput["channels"];
   checks: FutureCheck[];
-  /** The open asks whose 2-day nudge is due; the plan closes those that are no longer the owner's to do. */
-  nudges: Pick<FutureCheck, "id" | "threadId" | "text" | "sourceIds">[];
+  /**
+   * The open checks whose 2-day nudge is due: what the owner owes (on_me), or what `owedBy` owes the owner (waiting).
+   * The plan closes those that the sources show handled.
+   */
+  nudges: (Pick<FutureCheck, "id" | "threadId" | "text" | "sourceIds"> & {
+    kind: "on_me" | "waiting";
+    owedBy: string | null;
+  })[];
   /** The owner's pending reminders; `due` is null for one at a place. */
   reminders: { text: string; due: string | null }[];
   corrections: NonNullable<AssessmentInput["corrections"]>;
@@ -54,13 +60,11 @@ export interface MorningMatter {
   ask: string | null;
   /** The deadline that a source states, as an ISO time with its offset, or null. */
   due: string | null;
-  /** The matter's line in the owner's morning summary; empty when it has no ask and no deadline. */
+  /** The matter's one line in the owner's morning brief. */
   line: string;
 }
 
 export interface MorningPlan {
-  /** The first words of the owner's morning summary, also its notification. */
-  summary: string;
   matters: MorningMatter[];
   dropped: { id: string; reason: string }[];
   /** The due nudges that are handled (resolved) or that are no longer followed here (stopped). */
@@ -74,10 +78,10 @@ Evidence with fromOwner=true is the owner's own message. Before you keep an upda
 Shadow is the owner's second brain, not their worker: it remembers and reminds, and the owner does the work. Never analyse the sources further, draft a reply, or plan the work.
 message: one update for the thread, in the owner's language. It merges the matter's updates, says what changed, what it asks of the owner or of whom, and any deadline that a source states, with the facts from the evidence only. Cite the source ids in square brackets.
 ask: one short sentence in the owner's language of what the matter still needs from the owner, such as "Odpovědět Graemovi na termíny hovoru" or "Podívat se, proč Petrovi nefunguje import". An ask is not only a literal request. It is also a problem that someone reports to the owner or in the owner's area ("this does not work", "can you take a look?"), a person who waits for the owner, a failure, risk, or decision that nobody has solved and that the owner must know or carry, and a matter that the owner started or promised and that is not finished. Set ask=null only when nothing is left for the owner: plain information, something filed for later use such as a tip, a matter that the evidence shows handled, a task that clearly belongs to someone else, or a matter that a pending reminder already covers. When in doubt, set the ask: a forgotten unsolved matter costs the owner more than one more line. due: the deadline that a source states for it, as an ISO date and time with the offset of timeZone, or null.
-line: one short line for the owner's morning summary. Only a matter with an ask or a due appears there. summary: one or two sentences in the owner's language that start the morning summary, such as how many matters need the owner today; name only matters with an ask or a due.
-nudges are asks that Shadow already follows and is about to remind the owner of. Put a nudge in closed only with clear evidence: state=resolved when the evidence shows it handled, state=stopped when a pending reminder covers the same matter or when it clearly belongs to someone else. Waiting for a reply and a partial answer are not handled. When in doubt, keep the nudge: leave it out of closed. Shadow adds the open nudges to the morning summary itself, so never make a matter for a nudge. The input may have no updates.
+line: one short line for the owner's morning brief, in the owner's language and in plain words that a person outside the matter understands: what happened, and what it needs from the owner when it has an ask. No ids, no source names, and no hedging.
+nudges are checks that Shadow already follows. kind=on_me is what the owner owes, and Shadow is about to remind them of it; kind=waiting is what owedBy owes the owner. Put a nudge in closed only with clear evidence. For on_me: state=resolved when the evidence shows it handled, state=stopped when a pending reminder covers the same matter or when it clearly belongs to someone else. For waiting: state=resolved when the evidence shows that the other person delivered it, state=stopped when the owner no longer needs it. Waiting for a reply and a partial answer are not handled. When in doubt, keep the nudge: leave it out of closed. Shadow adds the open nudges to the morning brief itself, so never make a matter for a nudge. The input may have no updates.
 Every update id must be in exactly one matter or in dropped.
-Return exactly {"summary":string,"matters":[{"updates":[id],"threadId":id|null,"title":string,"channelId":id|null,"newChannel":{"name":string,"summary":string}|null,"message":string,"ask":string|null,"due":string|null,"line":string}],"dropped":[{"id":id,"reason":string}],"closed":[{"id":id,"state":"resolved"|"stopped","reason":string}]}.`;
+Return exactly {"matters":[{"updates":[id],"threadId":id|null,"title":string,"channelId":id|null,"newChannel":{"name":string,"summary":string}|null,"message":string,"ask":string|null,"due":string|null,"line":string}],"dropped":[{"id":id,"reason":string}],"closed":[{"id":id,"state":"resolved"|"stopped","reason":string}]}.`;
 
 /** Asks the model for the morning plan and checks it, as the model's answer is not trusted. */
 export async function planMorning(
@@ -96,32 +100,14 @@ export async function planMorning(
     JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g, "")) as MorningPlan,
     input
   );
-  return { ...plan, matters: plan.matters.map(summaryLine) };
-}
-
-/** The summary names only what needs the owner; the rest stays in its thread. */
-function summaryLine(matter: MorningMatter): MorningMatter {
-  return {
-    ...matter,
-    line:
-      matter.ask || matter.due
-        ? matter.line || (matter.ask ?? matter.title)
-        : "",
-  };
+  return plan;
 }
 
 export function validateMorningPlan(
   plan: MorningPlan,
   input: MorningInput
 ): MorningPlan {
-  if (
-    !(
-      plan &&
-      typeof plan.summary === "string" &&
-      Array.isArray(plan.matters) &&
-      Array.isArray(plan.dropped)
-    )
-  ) {
+  if (!(plan && Array.isArray(plan.matters) && Array.isArray(plan.dropped))) {
     throw new Error("The morning plan has an invalid shape");
   }
   const pending = new Set(input.updates.map((update) => update.id));
@@ -156,7 +142,6 @@ export function validateMorningPlan(
     throw new Error("The morning plan leaves updates out");
   }
   return {
-    summary: plan.summary.trim(),
     matters,
     dropped,
     closed: validateClosed(plan.closed ?? [], input),
@@ -225,7 +210,9 @@ function validateMatter(
     message: matter.message.trim(),
     ask: matter.ask?.trim() || null,
     due: matter.due,
-    line: typeof matter.line === "string" ? matter.line.trim() : "",
+    line:
+      (typeof matter.line === "string" && matter.line.trim()) ||
+      (matter.ask?.trim() ?? title),
   };
 }
 
@@ -236,8 +223,6 @@ function validateMatter(
 export function fallbackPlan(input: MorningInput): MorningPlan {
   const channels = new Set(input.channels.map((channel) => channel.id));
   return {
-    // No model wrote it in the owner's language, so the summary is only its lines.
-    summary: "",
     matters: input.updates.map((update) => {
       const channel =
         update.proposedChannelId && channels.has(update.proposedChannelId)

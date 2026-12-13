@@ -28,10 +28,10 @@ They do not need to maintain a task list or set a routine for each expected repl
    review is confirmed. Other knowledge can remain as source evidence.
    An internal check keeps the unresolved question, original
    evidence, and a future time. No inferred task cards are added to Upcoming.
-5. **Check time.** A minute timer finds due internal checks. Collection and related evidence run before assessment.
-   An unresolved request, partial fulfilment, or undated commitment gets an internal review after three days; this is
-   not a promised deadline. Unknown sending or delivery details are verified in the existing thread. Later reviews stay quiet
-   unless a follow-up helps. A stated calendar-day period keeps the local wall time across a clock change.
+5. **Check time.** A minute timer finds the checks whose stated time is due. Collection and related evidence run
+   before assessment. An unresolved request, partial fulfilment, or undated commitment gets no review of its own, so
+   the number of open checks adds no model calls: new messages for it and the morning review read it again, and the
+   Morning brief names it every 2 days. Unknown sending or delivery details are verified in the existing thread. A stated calendar-day period keeps the local wall time across a clock change.
 6. **Confirm the destination and review.** Before creating a new discussion, Shadow reads the relevant sources again
    and the judge checks whether the queued review still helps. It can suppress a handled matter or reuse an existing
    thread with a different title or source conversation. Recent threads and their summaries include destinations made
@@ -50,17 +50,20 @@ They do not need to maintain a task list or set a routine for each expected repl
    source files in its thread, which says what changed, what it asks of the owner or of whom, and any stated
    deadline; no agent starts on it. The plan never analyses further or drafts. A matter that needs something of the
    owner gets a check: a literal request, a reported problem, someone who waits for them, an unsolved failure or
-   decision, or their own unfinished matter; when the plan is not sure, it keeps the ask. The Morning brief gets the check as a due nudge every 2 days. The same plan first reads each due
+   decision, or their own unfinished matter; when the plan is not sure, it keeps the ask. The Morning brief names the check again every 2 days. The same plan first reads each due
    nudge against the newest sources and the person's pending reminders, and closes it only with clear evidence that it is handled, or that a reminder
-   covers it or it is someone else's. The owner can also say it is done, rejected, or someone else's (handled or stop in Following, or `intake_update`). Then Shadow ages the
-   person's ledger (`src/intake/ledger.ts`), adds their `:ledger:` reactions to it, and starts their Morning brief
-   (`src/intake/brief.ts`), a routine in their own channel whose instructions they and their orchestrator edit. It gets
-   the window since the last brief and a line with a link for each thread with an ask or a deadline; a matter with
-   neither stays in its thread. Its agent updates the ledger from the person's meetings, mail, Slack, and Linear, and
-   answers in its thread with one notification, or `QUIET`. A plan that leaves an update out or names a thread or
+   covers it or it is someone else's. The owner can also say it is done, rejected, or someone else's (handled or stop in Following, or `intake_update`). Then code,
+   with no agent and no further model call, adds the person's `:ledger:` reactions to their ledger
+   (`src/intake/ledger.ts`), closes the open rows that did not move for 14 days, and writes their Morning brief
+   (`renderBrief` in `src/intake/brief.ts`): what needs them (this morning's asks, then at most 12 open asks whose
+   2 days passed), today's events from the calendars with Read for me, the new matters that ask nothing, the oldest 3
+   things that others owe them, what closed, and a count of the rest. It is one Shadow message in the person's
+   orchestrator with one notification, which Slack also sends as a DM; a morning with nothing new, to do, or closed
+   sends nothing. More than 20 waiting updates are planned 20 at a time, so the plan's input stays bounded. No review
+   runs on Saturday and Sunday. The people of one tick run side by side, 8 at once, each in their own order. A plan that leaves an update out or names a thread or
    channel that was not given changes nothing, and the review is tried again after 15 minutes, then 30. After two
    failed plans, each update goes alone to its thread without a plan. A failing review has its own back-off, so the
-   person's urgent updates never wait for it, and a brief that a try could not start starts at the next try. Other
+   person's urgent updates never wait for it. Other
    failed intake work waits 15 minutes, then twice as long each time it fails in a row, up to a day.
 7. **Decide whether to notify.** Thread completion is silent, even when its answer is useful. The judge must supply
    a separate reason and exact source quote before a notification is eligible. After the answer, Shadow reads the

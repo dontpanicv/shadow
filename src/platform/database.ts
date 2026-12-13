@@ -981,6 +981,13 @@ const migrations = [
     PRIMARY KEY (company_id, slack_channel_id, ts, user_id, name)
   );
   CREATE INDEX slack_reaction_user ON slack_reaction(company_id, user_id, name, at);`,
+  // intake: a check is on the person (on_me) or waits for someone else (waiting); the dropped and decision sections
+  // are gone. routines: code writes the morning brief now, so the Morning brief routines end.
+  // `intake_meeting`, `intake_brief`, `routine.kind`, and the unused ledger columns stay until no machine runs the
+  // version that uses them.
+  `UPDATE intake_check SET section = 'waiting' WHERE section = 'dropped';
+  UPDATE intake_check SET section = 'on_me' WHERE section = 'decision';
+  UPDATE routine SET deleted_at = CAST(unixepoch('subsec') * 1000 AS INTEGER) WHERE kind = 'morning' AND deleted_at IS NULL;`,
 ];
 
 export function openDatabase(path: string): Database {

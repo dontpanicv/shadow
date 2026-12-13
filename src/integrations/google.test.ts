@@ -315,3 +315,66 @@ test("Drive's REST tools export a Google file, upload a new version, and share a
     )
   ).toBe("Share “Budget” with anyone with the link as reader");
 });
+
+test("the calendar gives the day's events, without cancelled and declined ones", async () => {
+  const urls: URL[] = [];
+  const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    urls.push(new URL(String(input)));
+    expect(new Headers(init?.headers).get("authorization")).toBe(
+      "Bearer token"
+    );
+    return Response.json({
+      items: [
+        {
+          summary: "Acme sync",
+          htmlLink: "https://calendar.example.com/e1",
+          start: { dateTime: "2026-12-16T09:30:00+01:00" },
+          attendees: [{ self: true, responseStatus: "accepted" }],
+        },
+        { summary: "Holiday", start: { date: "2026-12-16" } },
+        {
+          summary: "Declined",
+          start: { dateTime: "2026-12-16T11:00:00+01:00" },
+          attendees: [{ self: true, responseStatus: "declined" }],
+        },
+        {
+          status: "cancelled",
+          start: { dateTime: "2026-12-16T12:00:00+01:00" },
+        },
+        { start: { dateTime: "2026-12-16T13:00:00+01:00" } },
+      ],
+    });
+  }) as typeof globalThis.fetch;
+  const calendar = googleConnectors("http://localhost/callback", fetch).find(
+    (connector) => connector.id === "google_calendar"
+  )!;
+  const from = Date.parse("2026-12-16T08:00:00+01:00");
+  const events = await calendar.events!(
+    { secret: async () => "token" },
+    from,
+    from + 16 * 60 * 60_000
+  );
+  expect(urls[0]!.pathname).toBe("/calendar/v3/calendars/primary/events");
+  expect(urls[0]!.searchParams.get("timeMin")).toBe("2026-12-16T07:00:00.000Z");
+  expect(urls[0]!.searchParams.get("singleEvents")).toBe("true");
+  expect(events).toEqual([
+    {
+      start: Date.parse("2026-12-16T09:30:00+01:00"),
+      allDay: false,
+      title: "Acme sync",
+      url: "https://calendar.example.com/e1",
+    },
+    {
+      start: Date.parse("2026-12-16"),
+      allDay: true,
+      title: "Holiday",
+      url: null,
+    },
+    {
+      start: Date.parse("2026-12-16T13:00:00+01:00"),
+      allDay: false,
+      title: "Busy",
+      url: null,
+    },
+  ]);
+});

@@ -43,10 +43,8 @@ const SECTIONS: readonly {
   section: FollowingCheck["section"];
   title: string;
 }[] = [
-  { section: "on_me", title: "On me" },
-  { section: "waiting", title: "Waiting on others" },
-  { section: "dropped", title: "Dropped" },
-  { section: "decision", title: "Decisions" },
+  { section: "on_me", title: "Needs you" },
+  { section: "waiting", title: "Waiting for others" },
 ];
 
 /** The kept observations that show before "Show all". */
@@ -79,14 +77,12 @@ export function FollowingPage() {
     (update) => update.deliveredAt === null && update.cancelledAt === null
   );
   const open = checks.filter((check) => check.state === "open");
-  // Needs you first, then the oldest.
+  // The oldest first.
   const sections = SECTIONS.map(({ section, title }) => ({
     title,
     rows: open
       .filter((check) => check.section === section)
-      .toSorted(
-        (a, b) => Number(b.needsYou) - Number(a.needsYou) || a.ref - b.ref
-      ),
+      .toSorted((a, b) => a.ref - b.ref),
   })).filter(({ rows }) => rows.length > 0);
   const history = [
     ...updates
@@ -337,11 +333,7 @@ function CheckRow({
       label={`#${check.ref} ${line(check.text)}`}
       lead={<Icon name={check.state === "open" ? "eye" : "check"} />}
       onClick={onOpen}
-    >
-      {check.state === "open" && check.needsYou ? (
-        <Badge label="Needs you" tone="warning" />
-      ) : null}
-    </SettingsRow>
+    />
   );
 }
 

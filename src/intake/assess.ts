@@ -82,9 +82,9 @@ export interface Assessment {
     quote: string;
     at: string | null;
     afterDays: number | null;
-    /** The ledger section: the owner owes it, waits on someone, or a decision waits for a meeting. */
-    section?: "on_me" | "waiting" | "decision";
-    /** Who owes it in waiting, or who must decide in decision. */
+    /** Whether the owner owes it, or waits for someone else. */
+    section?: "on_me" | "waiting";
+    /** Who owes it when the owner waits. */
     owedBy?: string | null;
   }[];
   resolved: { id: string; evidence: string; quote: string }[];
@@ -109,10 +109,10 @@ attention: none for filing without an agent turn, brief for a thread review at t
 notification: null by default, even when a useful answer or draft belongs in the thread. A notification needs {kind: requested, awaited_reply, due, or time_sensitive; reason: why interrupting this person helps now; evidence: a supporting source id; quote: exact supporting words}. requested means the owner asked to be told; awaited_reply means a substantive reply changes a matter Shadow was already following and the person needs to know; due means an explicit stated time has arrived and the matter remains unresolved; time_sensitive means concrete preparation or a changed event needs attention now, such as today's conference ticket or a changed departure. Preserve an exact source quote. An important matter, a new message, an @mention, an unread message, or an hour without a reply never qualifies alone. Ordinary Slack exchanges stay silent, including when someone replies later. A morning review cannot turn silent updates into notifications. Never treat an inferred internal review time as a promised deadline;
 message: the useful thread update in the person's language, whether or not a notification is warranted;
 evidence: supporting evidence ids;
-checks: [{id: an existing check id or null, text: what remains unresolved or becomes useful, evidence: source id, quote: exact source words, at: an explicit ISO date/time with UTC offset or null; currentTime and written show the company's time in timeZone with its offset, and a time that a source gives without a zone is in timeZone, afterDays: explicit calendar-day count after that evidence's timestamp or null, section: on_me when the owner owes it (their promise, a direct ask to them, a reply they owe, or a decision that blocks someone), waiting when someone else committed to the owner, or decision when a decision was deferred to a later meeting, owedBy: the name of who owes it for waiting or who must decide for decision, else null}];
+checks: [{id: an existing check id or null, text: what remains unresolved or becomes useful, evidence: source id, quote: exact source words, at: an explicit ISO date/time with UTC offset or null; currentTime and written show the company's time in timeZone with its offset, and a time that a source gives without a zone is in timeZone, afterDays: explicit calendar-day count after that evidence's timestamp or null, section: on_me when the owner owes it (their promise, a direct ask to them, a reply they owe, or a decision of theirs that others wait for), or waiting when someone else owes it to the owner, owedBy: the name of who owes it for waiting, else null}];
 resolved: [{id: given check id, evidence: source id, quote: exact words showing resolution or cancellation}].
 Create a new check only from newEvidenceIds. Earlier evidence is context and must not recreate resolved checks. Create a future check for a clear commitment, an unanswered request or partially fulfilled matter that remains useful to follow, a stated response period, a deadline, or an event where later preparation is useful. Waiting for a reply is not resolution. An ongoing matter must not be forgotten merely because its response date or sending details are uncertain: keep an undated internal check, and let the existing thread agent verify those details with its normal tools. This does not justify a notification. Use only dates supported by the evidence; at and afterDays are mutually exclusive. No assumed 3-day or 30-day expiry. Never convert business days or a period that starts at delivery into calendar days from the message timestamp without proof of the start and rule. Keep an uncertain internal review instead. For an event, check before it starts, not afterwards. For an undated clear commitment, choose at=null,afterDays=null: Shadow will revisit it later without claiming a promised deadline. Tentative ideas need no check. A postponement changes the same check. A resolved check needs evidence, including another person's confirmation or the owner's account of an offline resolution.
-At a time trigger, first check new evidence and source coverage. Never claim no reply when a relevant source has an error or stale coverage; explain the verification gap only when the owner needs it. An unresolved due check can justify attention now. deadlineAt=null means an internal review, not a promised deadline. At that review, stay quiet unless following up is useful; never claim a missed deadline. Once it has notifiedAt, do not repeat the same notice without a material change.
+At a time trigger, first check new evidence and source coverage. Never claim no reply when a relevant source has an error or stale coverage; explain the verification gap only when the owner needs it. An unresolved due check can justify attention now. deadlineAt=null means that no source states a time for the check; never claim a missed deadline for it. Once it has notifiedAt, do not repeat the same notice without a material change.
 Routine monitoring, marketing, invitations without confirmed participation, and broad work updates usually need quiet filing. Automated billing, security, bookings and tickets can matter; bulk metadata alone does not decide relevance. Create a thread only for concrete useful work for this person, not merely to catalogue an alert or optional event. Source groups may cover several matters. Preserve each source ID and never combine unrelated subjects into one decision.
 When pendingNotice is supplied and trigger is not destination, use only its given subject thread, startThread=false,channelId=null,newChannel=null. Recheck whether that queued update is still useful now. Suppress it if the matter is resolved or the owner has already handled it. Do not invent new checks during that review.
 When trigger=notification, the thread already answered silently. Decide only whether a proposed notification still helps after the fresh source read. pendingNotice is that answer and pendingNotifications are the only permitted notification reasons. Use only the given thread, startThread=false, channelId=null, newChannel=null, checks=[], resolved=[]. Return notification=null when the owner replied or is handling it, when the source is uncertain, when there is no new useful development, or when the answer is now out of date. Keep useful thread content without notifying. Do not invent another reason or turn a silent review into a notification. A notification may be suppressed even though the thread has a useful answer;
@@ -124,10 +124,16 @@ export async function assess(
   complete: (system: string, text: string) => Promise<string>,
   input: AssessmentInput
 ): Promise<Assessment[]> {
+  // What stays the same between the calls of one owner comes first, so the provider's prompt cache keeps it.
+  const { owner, knowledge, corrections, channels, ...changing } = input;
   const raw = await complete(
     ASSESS_SYSTEM,
     JSON.stringify({
-      ...input,
+      owner,
+      knowledge,
+      corrections,
+      channels,
+      ...changing,
       currentTime: localTime(input.now),
       timeZone: timeZone(),
       evidence: input.evidence.map((item) => ({
@@ -377,7 +383,7 @@ function validateChecks(
       (check.at !== null && check.afterDays !== null) ||
       !(
         check.section === undefined ||
-        ["on_me", "waiting", "decision"].includes(check.section)
+        ["on_me", "waiting"].includes(check.section)
       ) ||
       !(
         check.owedBy === undefined ||

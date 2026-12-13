@@ -734,7 +734,10 @@ test("all Google MCP servers use Shadow’s configured sign-in client", async ()
   expect(services.list(companyId, notOwner)).toHaveLength(6);
   for (const service of services.list(companyId, notOwner)) {
     expect(service.client?.clientId).toBe("workspace-client");
-    expect(service.watchable).toBe(service.id === "google");
+    // Shadow reads Gmail for the person, and the calendar for the Today of their morning brief.
+    expect(service.watchable).toBe(
+      service.id === "google" || service.id === "google_calendar"
+    );
   }
 });
 

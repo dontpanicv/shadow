@@ -304,9 +304,6 @@ export interface Routine {
   readonly threadId: string | null;
   /** Whether each answer also goes to the Slack channel that its channel copies. */
   readonly postInSlack: boolean;
-  readonly instructions: string;
-  /** `morning` for the person's Morning brief, which runs at the morning review instead of a schedule. */
-  readonly kind: "morning" | null;
   readonly lastRun: RoutineRun | null;
 }
 
@@ -486,8 +483,8 @@ export interface CheckSnapshot {
   explicitTime: number;
   notifiedAt: number | null;
 }
-/** on_me is A, waiting B, dropped C (a B row that did not move), and decision E. */
-export type LedgerSection = "on_me" | "waiting" | "dropped" | "decision";
+/** on_me needs the person; waiting is what someone else owes them. */
+export type LedgerSection = "on_me" | "waiting";
 /** A row of the person's ledger. Times are ms; null when not known. */
 export interface FollowingCheck extends CheckSnapshot {
   id: string;
@@ -497,9 +494,6 @@ export interface FollowingCheck extends CheckSnapshot {
   ref: number;
   section: LedgerSection;
   owedBy: string | null;
-  bucket: "today" | "week" | "parked" | null;
-  needsYou: boolean;
-  client: string | null;
   sourceUrl: string | null;
   firstAskedAt: number | null;
   dueAt: number | null;

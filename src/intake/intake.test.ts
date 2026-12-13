@@ -10,6 +10,7 @@ import type { LearnedItem, ThreadMessages } from "../threads/threads.ts";
 import { intakeApiRoutes } from "./api.ts";
 import type { Assessment, AssessmentInput } from "./assess.ts";
 import { Audit } from "./audit.ts";
+import type { Brief } from "./brief.ts";
 import { saveCheck } from "./future.ts";
 import {
   Intake,
@@ -72,6 +73,8 @@ async function setup(
     postFails?: (threadId: string) => boolean;
     /** The owner's time zone, as their Slack profile gives it. */
     timeZone?: string;
+    /** Today's events of the calendars that the owner lets Shadow read. */
+    events?: Brief["today"];
   } = {}
 ) {
   app = await startTestApp();
@@ -159,6 +162,10 @@ async function setup(
         throw new Error("The thread is not reachable");
       }
       posts.push({ threadId: thread.id, text, notify, files });
+      // The morning brief goes to the person's own Shadow thread.
+      if (thread.ownerId !== null) {
+        briefs.push(text);
+      }
       // A post to a subject thread, not to the person's own Shadow thread.
       if (thread.ownerId === null) {
         reviews.push({ threadId: thread.id, requestId, text, files });
@@ -181,6 +188,7 @@ async function setup(
       }
     },
     file: app.app.threads.file.bind(app.app.threads),
+    orchestrator: app.app.threads.orchestrator.bind(app.app.threads),
     learnedFor: (_companyId, person) => options.learned?.(person.id) ?? [],
     writeFile: app.app.threads.writeFile.bind(app.app.threads),
     deleteFile: app.app.threads.deleteFile.bind(app.app.threads),
@@ -353,21 +361,7 @@ async function setup(
       async () => options.timeZone ?? null,
       {
         reactions: async () => reactions,
-        // The Morning brief answers in the person's own channel and notifies them; here it shows its context there,
-        // and stays quiet, as a brief does, when the review put nothing into threads.
-        brief: async (briefCompany, person, context) => {
-          briefs.push(context);
-          if (context.includes("put no new matters")) {
-            return;
-          }
-          await threads.observe(
-            await app.app.threads.orchestrator(briefCompany, person),
-            context,
-            `brief:${briefs.length}`,
-            person,
-            true
-          );
-        },
+        events: async () => options.events ?? [],
       }
     );
   intake = create();
@@ -467,7 +461,6 @@ function morningPlan(input: MorningInput): MorningPlan {
   );
   if (handled) {
     return {
-      summary: "Nothing new",
       matters: [],
       dropped: input.updates.map((update) => ({
         id: update.id,
@@ -478,7 +471,6 @@ function morningPlan(input: MorningInput): MorningPlan {
   }
   const place = newThreadPlace(input);
   return {
-    summary: "Good morning",
     matters: [
       ...Map.groupBy(
         input.updates,
@@ -1290,7 +1282,6 @@ test("the morning review comes in the 08:00 hour of the owner's own time zone, a
         evidence: [id],
       })),
     plan: (input) => ({
-      summary: "One matter today",
       matters: [
         {
           updates: input.updates.map((update) => update.id),
@@ -1312,11 +1303,16 @@ test("the morning review comes in the 08:00 hour of the owner's own time zone, a
   // 08:00 in Prague is 13:00 in Bangkok: no review.
   await intake.tick(Date.parse("2026-10-02T08:00:00+02:00"));
   expect(run.plans).toHaveLength(0);
-  // 08:00 in Bangkok.
+  // Saturday in Bangkok: no review at the weekend.
   await intake.tick(Date.parse("2026-10-03T08:00:00+07:00"));
+  expect(run.plans).toHaveLength(0);
+  // 08:00 on Monday in Bangkok.
+  await intake.tick(Date.parse("2026-10-05T08:00:00+07:00"));
   expect(run.plans).toHaveLength(1);
   expect(run.plans[0]!.timeZone).toBe("Asia/Bangkok");
-  expect(run.posts.at(-1)!.text).toContain("One matter today");
+  expect(run.posts.at(-1)!.text).toBe(
+    `**Morning brief · Monday 5 October**\n\n**Needs you**\n- [OpenSearch incident](thread:${run.posts.at(-2)!.threadId}): Francisco sent the OpenSearch logs`
+  );
 });
 
 test("the morning review puts the updates of one matter into one new thread, starts no agent, and nudges what it asks every 2 days until it is handled", async () => {
@@ -1330,7 +1326,6 @@ test("the morning review puts the updates of one matter into one new thread, sta
         evidence: [id],
       })),
     plan: (input) => ({
-      summary: "One matter today",
       matters:
         input.updates.length === 0
           ? []
@@ -1367,16 +1362,18 @@ test("the morning review puts the updates of one matter into one new thread, sta
   expect(run.reviews[0]!.files).toHaveLength(2);
   const summary = run.posts.at(-1)!;
   expect(summary.notify).toBe(true);
-  expect(summary.text).toContain("One matter today");
+  expect(summary.text).toContain(
+    `**Needs you**\n- [OpenSearch incident](thread:${threads[0]!.id}): Francisco sent the OpenSearch diagnostics`
+  );
   expect(
     intake.openChecks(run.companyId, run.owner).map((each) => each.text)
   ).toContain("Reply to Francisco about the diagnostics");
 
-  // The next morning has nothing new; the second morning after nudges what the matter asks.
+  // The weekend has no review; Monday, more than 2 days later, nudges what the matter asks.
   const posted = run.posts.length;
-  await intake.tick(Date.parse("2026-10-03T08:00:00+02:00"));
-  expect(run.posts).toHaveLength(posted);
   await intake.tick(Date.parse("2026-10-04T08:00:00+02:00"));
+  expect(run.posts).toHaveLength(posted);
+  await intake.tick(Date.parse("2026-10-05T08:00:00+02:00"));
   expect(run.posts).toHaveLength(posted + 1);
   expect(run.posts.at(-1)!.text).toContain(
     `[OpenSearch incident](thread:${threads[0]!.id}): Reply to Francisco about the diagnostics`
@@ -1395,7 +1392,7 @@ test("the morning review puts the updates of one matter into one new thread, sta
     revision: listed!.revision,
     quote: "Done, I replied from my laptop",
   });
-  await intake.tick(Date.parse("2026-10-06T08:00:00+02:00"));
+  await intake.tick(Date.parse("2026-10-07T08:00:00+02:00"));
   expect(run.posts).toHaveLength(posted + 1);
 });
 
@@ -1445,7 +1442,6 @@ test("a morning plan that leaves an update out changes nothing and is tried agai
   const run = await setup({
     initialNotice: "brief",
     plan: (input) => ({
-      summary: "Morning",
       matters: complete
         ? [
             {
@@ -1480,7 +1476,7 @@ test("a morning plan that leaves an update out changes nothing and is tried agai
 test("after two failed morning plans, each update is posted alone", async () => {
   const run = await setup({
     initialNotice: "brief",
-    plan: () => ({ summary: "Broken", matters: [], dropped: [], closed: [] }),
+    plan: () => ({ matters: [], dropped: [], closed: [] }),
   });
   await intake.tick(START + 1000);
   await intake.tick(Date.parse("2026-10-02T08:00:00+02:00"));
@@ -2632,7 +2628,6 @@ test("the morning review reuses a differently titled thread created after queuin
         (thread) => thread.title === "Balcony repairs"
       )!;
       return {
-        summary: "Morning",
         matters: [
           {
             updates: input.updates.map((update) => update.id),
@@ -3097,7 +3092,6 @@ test("a morning plan closes a due nudge that a reminder covers, and keeps what i
     plan: (input) =>
       input.nudges.length
         ? {
-            summary: "",
             matters: [],
             dropped: [],
             closed: [
@@ -3109,7 +3103,6 @@ test("a morning plan closes a due nudge that a reminder covers, and keeps what i
             ],
           }
         : {
-            summary: "Two matters",
             matters: input.updates.map((update, index) => ({
               updates: [update.id],
               threadId: null,
@@ -3131,7 +3124,7 @@ test("a morning plan closes a due nudge that a reminder covers, and keeps what i
   await intake.tick(START);
   await intake.tick(Date.parse("2026-10-02T08:00:00+02:00"));
   const posted = run.posts.length;
-  await intake.tick(Date.parse("2026-10-04T08:00:00+02:00"));
+  await intake.tick(Date.parse("2026-10-05T08:00:00+02:00"));
   expect(
     run.plans
       .at(-1)!
@@ -3149,11 +3142,10 @@ test("a morning plan closes a due nudge that a reminder covers, and keeps what i
   ).not.toContain("Buy the balcony lights");
 });
 
-test("a morning matter that needs nothing stays in its thread and out of the summary", async () => {
+test("a morning matter that needs nothing is a line under New in the brief", async () => {
   const run = await setup({
     initialNotice: "brief",
     plan: (input) => ({
-      summary: "Nothing for you",
       matters: [
         {
           updates: input.updates.map((update) => update.id),
@@ -3173,10 +3165,9 @@ test("a morning matter that needs nothing stays in its thread and out of the sum
   await intake.tick(START + 1000);
   await intake.tick(Date.parse("2026-10-02T08:00:00+02:00"));
   expect(run.reviews).toHaveLength(1);
-  expect(run.posts.some((post) => post.notify)).toBe(false);
-  // The Morning brief still runs, once, and knows that nothing new came.
-  expect(run.briefs).toHaveLength(1);
-  expect(run.briefs[0]).toContain("put no new matters");
+  expect(run.briefs).toEqual([
+    `**Morning brief · Friday 2 October**\n\n**Needs you**\n- [Substantive response to balcony claim](https://mail.example.com/request)\n\n**New**\n- [Plane model](thread:${run.reviews[0]!.threadId}): Another tip`,
+  ]);
 });
 
 test("a display name that the source learns later is not a new message", async () => {
@@ -3271,11 +3262,24 @@ test("each check is a ledger row with its section and source, and the morning re
     section: "on_me",
     sourceType: "slack",
   });
-  expect(run.briefs).toHaveLength(1);
-  expect(run.briefs[0]).toContain("Window: ");
+  expect(run.briefs).toEqual([
+    "**Morning brief · Friday 2 October**\n\n**Needs you**\n- [Can you sign the contract?](https://acme.slack.com/archives/C1/p1)\n\n**Waiting for others**\n- Builder: The builder sends the repair plan",
+  ]);
   // One brief a day.
   await intake.tick(Date.parse("2026-10-02T08:05:00+02:00"));
   expect(run.briefs).toHaveLength(1);
+  // The lines that Shadow's code adds to a row are not the person's corrections.
+  expect(intake.following.corrections(run.companyId, run.owner)).toEqual([]);
+  // A check without a stated time gets no review of its own.
+  const assessed = run.assessments();
+  await intake.tick(Date.parse("2026-10-07T12:00:00+02:00"));
+  expect(run.assessments()).toBe(assessed);
+  // After 14 days without movement the rows close themselves, and the brief of that morning names them.
+  await intake.tick(Date.parse("2026-10-16T08:00:00+02:00"));
+  expect(intake.openChecks(run.companyId, run.owner)).toEqual([]);
+  expect(run.briefs.at(-1)).toBe(
+    "**Morning brief · Friday 16 October**\n\n**Closed, no movement for 14 days**\n- [The builder sends the repair plan](https://mail.example.com/request)\n- [Can you sign the contract?](https://acme.slack.com/archives/C1/p1)"
+  );
 });
 
 test("new messages of a busy conversation can reach the thread of its check", async () => {

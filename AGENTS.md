@@ -66,12 +66,14 @@ addresses, or code and data from employers or clients.
   only when a person asks. An urgent development is posted at once. The others wait for the person's one morning
   review in the 08:00 hour of the person's Slack time zone, which groups them by matter, posts one message to each thread with what it asks of the
   person, and keeps a check of each ask, nudged every 2 days until it is handled or the person says it is done,
-  rejected, or someone else's. Each check is a row of the person's ledger (`src/intake/ledger.ts`): section A on me,
-  B waiting, C dropped, E decision, with a permanent #ref and a History that only grows; code ages it in business days,
-  follows Linear states, and adds `:ledger:` reactions. Then the review starts the person's Morning brief: the one
-  routine (`routine.kind = 'morning'`) that every member has without a request, in their own channel, made with
-  `DEFAULT_BRIEF` (`src/intake/brief.ts`) and edited by the person or their orchestrator. It runs only from the
-  review, as the person, writes only their ledger, meetings, and run log, and sends them one notification or `QUIET`.
+  rejected, or someone else's. Each check is a row of the person's ledger (`src/intake/ledger.ts`): it needs the
+  person (`on_me`) or waits for someone else (`waiting`), with a permanent #ref and a History that only grows; code
+  follows Linear states, adds `:ledger:` reactions, and closes a row that did not move for `EXPIRE_DAYS`. The review
+  ends with the person's Morning brief, which code writes (`renderBrief` in `src/intake/brief.ts`) from what the review
+  found: no agent runs and no model call writes it. It goes to the person's orchestrator with one notification, which
+  Slack also sends as a DM; a morning with nothing new, to do, or closed sends nothing. No review runs on Saturday and
+  Sunday. The people of one tick run side by side (`PEOPLE_AT_ONCE`), and only a check with a stated time gets a model
+  call of its own.
   Another notification needs a separate supported reason and a fresh
   source check; useful answers alone never notify. No separate worker thread is made. Code selects personally relevant Slack
   conversations and keeps incoming and outgoing context. Bounded batches and subject-scoped recall reach the

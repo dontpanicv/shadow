@@ -97,10 +97,8 @@ export interface FollowingOverview {
 }
 const WEEK = 7 * 24 * 60 * 60_000;
 const SECTION_NAMES: Record<LedgerSection, string> = {
-  on_me: "On me",
-  waiting: "Waiting on others",
-  dropped: "Dropped",
-  decision: "Decisions",
+  on_me: "Needs you",
+  waiting: "Waiting for others",
 };
 /** The newest feedback that every assessment reads. */
 const FEEDBACK = 30;
@@ -548,7 +546,8 @@ export class Following {
       this.list(companyId, owner).flatMap((check) => {
         const row = this.database
           .query(
-            "SELECT quote FROM intake_check_revision WHERE check_id=? AND company_id=? AND owner_id=? AND quote IS NOT NULL ORDER BY id DESC LIMIT 1"
+            // Only the person's own words: the lines that Shadow's code adds to a check are not their decisions.
+            "SELECT quote FROM intake_check_revision WHERE check_id=? AND company_id=? AND owner_id=? AND quote IS NOT NULL AND action IN ('handled','stop','reopen','undo','correct') ORDER BY id DESC LIMIT 1"
           )
           .get(check.id, companyId, owner.id) as { quote: string } | null;
         return row
@@ -689,7 +688,8 @@ export class Following {
     return null;
   }
 
-  private threadTitles(companyId: string, owner: User) {
+  /** The titles of the person's private threads, by thread id. */
+  threadTitles(companyId: string, owner: User) {
     return new Map(
       privateThreads(this.companies, companyId, owner).map((thread) => [
         thread.id,

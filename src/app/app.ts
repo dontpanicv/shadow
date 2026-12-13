@@ -8,7 +8,6 @@ import { Browser, browserRequirements } from "../browser/browser.ts";
 import { Companies } from "../companies/companies.ts";
 import { Computer } from "../computer/computer.ts";
 import { FeedbackReports } from "../feedback/feedback.ts";
-import { DEFAULT_BRIEF } from "../intake/brief.ts";
 import { Intake } from "../intake/intake.ts";
 import { LEDGER_EMOJI } from "../intake/ledger.ts";
 import type { Connector } from "../integrations/integrations.ts";
@@ -247,14 +246,8 @@ export async function createApp(
     {
       reactions: (companyId, owner) =>
         slackBot.reactionsOf(companyId, owner, LEDGER_EMOJI),
-      brief: async (companyId, owner, context) =>
-        routines.runMorning(
-          companyId,
-          owner,
-          companies.personalChannelOf(companyId, owner).id,
-          DEFAULT_BRIEF,
-          context
-        ),
+      events: (companyId, owner, from, to) =>
+        integrations.events(companyId, owner.id, from, to),
     }
   );
   // The Slack bot works for no person; the files of a channel take the member that background work acts as.
