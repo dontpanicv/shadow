@@ -5,6 +5,7 @@ import { HttpRouter } from "effect/http";
 import { startTestApp, type TestApp, until } from "../../test/harness.ts";
 import { routes } from "../app/http.ts";
 import type { WatchedItem } from "../integrations/integrations.ts";
+import type { User } from "../platform/auth.ts";
 import { afterCalendarDays } from "../platform/time.ts";
 import type { LearnedItem, ThreadMessages } from "../threads/threads.ts";
 import { intakeApiRoutes } from "./api.ts";
@@ -443,6 +444,17 @@ function resolvesOnlyRead(input: AssessmentInput): Assessment[] {
 }
 
 /** The person's subject threads, without their own Shadow thread that the morning summary starts. */
+/** How many notifications of the Morning brief the person has: those that open their own Shadow thread. */
+async function briefNotices(run: {
+  companyId: string;
+  owner: User;
+}): Promise<number> {
+  const own = await app.app.threads.orchestrator(run.companyId, run.owner);
+  return app.app.notifications
+    .inbox(run.companyId, run.owner)
+    .notifications.filter((notice) => notice.threadId === own.id).length;
+}
+
 function subjectThreads(run: { companyId: string; owner: { id: string } }) {
   return app.app.companies
     .threadsIn(run.companyId, run.owner.id)
@@ -1262,7 +1274,8 @@ test("the morning review posts one message to the thread without an agent run, t
     run.companyId,
     run.owner
   );
-  expect(summary).toMatchObject({ threadId: orchestrator.id, notify: true });
+  expect(summary).toMatchObject({ threadId: orchestrator.id });
+  expect(await briefNotices(run)).toBe(1);
   expect(summary!.text).toContain(`(thread:${post!.threadId})`);
   expect(
     app.app.database.query("SELECT delivered_at FROM intake_delivery").get()
@@ -1361,7 +1374,7 @@ test("the morning review puts the updates of one matter into one new thread, sta
   expect(run.reviews[0]!.text).toContain("Francisco sent the logs");
   expect(run.reviews[0]!.files).toHaveLength(2);
   const summary = run.posts.at(-1)!;
-  expect(summary.notify).toBe(true);
+  expect(await briefNotices(run)).toBe(1);
   expect(summary.text).toContain(
     `**Needs you**\n- [OpenSearch incident](thread:${threads[0]!.id}): Francisco sent the OpenSearch diagnostics`
   );
@@ -1378,7 +1391,7 @@ test("the morning review puts the updates of one matter into one new thread, sta
   expect(run.posts.at(-1)!.text).toContain(
     `[OpenSearch incident](thread:${threads[0]!.id}): Reply to Francisco about the diagnostics`
   );
-  expect(run.posts.at(-1)!.notify).toBe(true);
+  expect(await briefNotices(run)).toBe(2);
 
   // Once the person says it is done, it is never nudged again.
   const check = intake
@@ -1489,7 +1502,8 @@ test("after two failed morning plans, each update is posted alone", async () => 
   expect(run.plans).toHaveLength(2);
   const [post, summary] = run.posts;
   expect(post!.text).toContain("repair claim");
-  expect(summary!.notify).toBe(true);
+  expect(summary!.text).toContain("Morning brief");
+  expect(await briefNotices(run)).toBe(1);
 });
 
 test("a morning summary that failed is sent at the next try, once", async () => {
@@ -1504,10 +1518,12 @@ test("a morning summary that failed is sent at the next try, once", async () => 
   });
   await intake.tick(START + 1000);
   await intake.tick(Date.parse("2026-10-02T08:00:00+02:00"));
-  expect(run.posts.map((post) => post.notify)).toEqual([false]);
+  expect(run.posts).toHaveLength(1);
+  expect(await briefNotices(run)).toBe(0);
   reachable = true;
   await intake.tick(Date.parse("2026-10-02T08:16:00+02:00"));
-  expect(run.posts.map((post) => post.notify)).toEqual([false, true]);
+  expect(run.posts).toHaveLength(2);
+  expect(await briefNotices(run)).toBe(1);
   expect(run.posts[1]!.text).toContain(`(thread:${run.posts[0]!.threadId})`);
   await intake.tick(Date.parse("2026-10-02T08:32:00+02:00"));
   expect(run.posts).toHaveLength(2);
@@ -1851,13 +1867,13 @@ test("the JSON API scopes source reads and validates corrections", async () => {
     routes({ ...app.app, intake }, intakeApiRoutes),
     { disableLogger: true }
   );
-  const call: typeof app.call = (path, options = {}) =>
+  const call: typeof app.call = async (path, options = {}) =>
     handler(
       new Request(`http://shadow.test${path}`, {
         method: options.body === undefined ? "GET" : "POST",
         headers: {
           ...(options.token
-            ? { authorization: `Bearer ${options.token}` }
+            ? { cookie: await app.sessionCookie(options.token) }
             : {}),
           "content-type": "application/json",
         },

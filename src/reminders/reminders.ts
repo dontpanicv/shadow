@@ -78,11 +78,11 @@ export class Reminders {
     input: ReminderInput & { readonly id: string }
   ): Reminder {
     this.companies.requireMember(companyId, actor);
+    // The reminder is in its thread, so its recipient must see the thread: a null realm is also a Slack group's.
     const thread = this.companies
-      .allThreadsIn(companyId)
+      .threadsIn(companyId, recipientId)
       .find((candidate) => candidate.id === threadId);
-    // The reminder is in its thread, so its recipient must see the thread.
-    if (!thread || (thread.realm !== null && thread.realm !== recipientId)) {
+    if (!thread) {
       throw notFound();
     }
     this.requireRecipient(companyId, actor, recipientId);
@@ -213,8 +213,9 @@ export class Reminders {
         } catch {
           return false;
         }
+        // A recipient who no longer sees the thread, such as one who left its Slack group, gets nothing of it.
         return this.companies
-          .allThreadsIn(reminder.companyId)
+          .threadsIn(reminder.companyId, reminder.recipientId)
           .some((thread) => thread.id === reminder.threadId);
       })
       .map((reminder) => this.run(reminder, now));

@@ -183,6 +183,55 @@ test("a channel event lists the channels again: a rename follows, an archived ch
   await bot.close();
 });
 
+test("a channel that becomes private is no longer copied: its messages are refused, and the list is read again", async () => {
+  const { slack, bot, company, names, connected } = await setup();
+  slack.channels = [
+    { id: "C1", name: "general", is_general: true },
+    { id: "C2", name: "support" },
+  ];
+  await bot.connect(company.id, alice, "xoxb-good", "xapp-good");
+  await connected();
+  const kept = () =>
+    shadow.app.database
+      .query("SELECT text FROM slack_message WHERE company_id = ?")
+      .all(company.id)
+      .map((row) => (row as { text: string }).text);
+  const now = Date.now() / 1000;
+  slack.event({
+    type: "message",
+    channel: "C2",
+    ts: now.toFixed(6),
+    user: "U1",
+    text: "For everyone",
+  });
+  // The channel keeps its ID when it becomes private; Slack then gives its messages the type of a private channel.
+  slack.event({
+    type: "message",
+    channel_type: "group",
+    channel: "C2",
+    ts: (now + 1).toFixed(6),
+    user: "U1",
+    text: "Only for us",
+  });
+  await bot.flush(company.id);
+  expect(kept()).toEqual(["For everyone"]);
+
+  slack.channels = [{ id: "C1", name: "general", is_general: true }];
+  slack.event({
+    type: "message",
+    subtype: "channel_convert_to_private",
+    channel_type: "group",
+    channel: "C2",
+    ts: (now + 2).toFixed(6),
+    user: "U1",
+    text: "made this channel private",
+  });
+  await bot.flush(company.id);
+  expect(names()).toEqual([["general", true]]);
+  expect(kept()).toEqual(["For everyone"]);
+  await bot.close();
+});
+
 test("a failed reading keeps its error until one works, and a disconnect stops listening and keeps the channels", async () => {
   const { slack, bot, company, names, connected } = await setup();
   slack.channels = [

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { dirname, join, relative } from "node:path";
 import { Glob } from "bun";
+import { allRoutes } from "../src/app/routes.ts";
 
 const SOURCE = join(import.meta.dir, "../src");
 /** Modules in dependency order: a module may use only the modules before it. */
@@ -12,7 +13,6 @@ const MODULES = [
   "artifacts",
   "browser",
   "sources",
-  "computer",
   "notifications",
   "threads",
   "search",
@@ -170,4 +170,36 @@ test("the web rules catch a module that reaches past its neighbours", () => {
   expect(webAllowed("threads/data.ts", "../src/threads/threads.ts")).toBe(
     false
   );
+});
+
+test("every route declares its auth, and only these answer a person who is not signed in", () => {
+  expect(
+    allRoutes
+      .filter(([, , handler]) => handler.auth !== "required")
+      .map(([method, path, handler]) => `${handler.auth} ${method} ${path}`)
+      .sort()
+  ).toEqual([
+    // The web app's own files and page, which hold no data.
+    "none GET /",
+    "none GET /.well-known/oauth-authorization-server",
+    "none GET /.well-known/oauth-authorization-server/api/auth",
+    "none GET /.well-known/oauth-protected-resource",
+    "none GET /.well-known/oauth-protected-resource/mcp",
+    "none GET /app/*",
+    "none GET /assets/*",
+    "none GET /c/*",
+    "none GET /companies/new",
+    "none GET /consent",
+    "none GET /login",
+    "none GET /mcp/skill.md",
+    "none GET /settings",
+    // better-auth's sign-in, and a public artifact's link.
+    "optional * /api/auth/*",
+    "optional GET /:artifact",
+    "optional GET /:artifact/content",
+    "optional GET /a/:artifact",
+    "optional GET /a/:artifact/content",
+    "optional POST /:artifact/rpc",
+    "optional POST /a/:artifact/rpc",
+  ]);
 });

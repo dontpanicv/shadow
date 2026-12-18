@@ -68,7 +68,7 @@ client_id = ""
 client_secret = ""
 
 # Git repositories that agents search and read, such as the company's code and product docs. Shadow keeps a copy of
-# each in data/sources/ and pulls it every 10 minutes; the work computers have them in "/Volumes/My Shared Files/sources".
+# each in data/sources/ and pulls it every 10 minutes.
 # skills lists folders whose SKILL.md files agents get as skills. Repeat the block for each repository.
 # [[sources]]
 # name = "docs"

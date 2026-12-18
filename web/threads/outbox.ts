@@ -26,14 +26,15 @@ export const followed = new Set<string>();
 
 /**
  * Sends a message. Text goes through the outbox, so it is kept and sent when the connection comes back; a message with
- * files needs the connection now, as the outbox cannot keep files.
+ * files needs the connection now, as the outbox cannot keep files. So does a message while Shadow did not say whose
+ * session this is: the outbox waits for its person, and takes no message of someone who can be another person.
  */
 export function sendMessage(
   threadId: string,
   text: string,
   files: readonly File[]
 ): Promise<unknown> {
-  if (files.length > 0) {
+  if (files.length > 0 || signedOut()) {
     return sendWithFiles(threadId, text, files).isPersisted.promise;
   }
   // The id is the request id too: a retry of a message that reached Shadow does not send it again.

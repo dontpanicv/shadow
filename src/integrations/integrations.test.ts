@@ -13,6 +13,7 @@ import { googleConnectors } from "./google.ts";
 import {
   type Connector,
   Integrations,
+  mcpApproval,
   type SourceRead,
 } from "./integrations.ts";
 
@@ -483,6 +484,63 @@ test("a tool that acts as a person asks its credential's owner every time, and o
   expect(sent).toEqual(["session of curl x: Hi"]);
 });
 
+test("a call does not run when what it acts on changed while the person decided, and an MCP call too long to read is refused", async () => {
+  const draft = { to: "ada@example.com", text: "The offer" };
+  const sent: string[] = [];
+  const mail: Connector = {
+    id: "letters",
+    name: "Letters",
+    description: "Letters.",
+    secretLabel: "Key",
+    tools: [
+      {
+        name: "letters_send_draft",
+        description: "Sends the draft",
+        parameters: Type.Object({}),
+        approval: () => `Send to ${draft.to}`,
+        version: async () => draft.text,
+        execute: async () => {
+          sent.push(`${draft.to}: ${draft.text}`);
+          return { sent: true };
+        },
+      },
+    ],
+  };
+  const { database, companies } = shadow.app;
+  const mails = new Integrations(database, Secrets.forTests(), companies, {
+    catalog: [mail],
+  });
+  await mails.addCredential(companyId, alice, "letters", {
+    label: "Letters",
+    secret: "key",
+  });
+  const [send] = await mails.tools(companyId);
+  /** Sends the draft; `meanwhile` runs while the person decides. */
+  const run = (meanwhile: () => void) =>
+    send!.execute({}, { userId: alice.id, approve: async () => meanwhile() });
+  await expect(
+    run(() => {
+      draft.to = "eve@example.com";
+    })
+  ).rejects.toThrow("changed after the person allowed it");
+  await expect(
+    run(() => {
+      draft.text = "Another offer";
+    })
+  ).rejects.toThrow("changed after the person allowed it");
+  expect(sent).toEqual([]);
+  await run(() => undefined);
+  expect(sent).toEqual(["eve@example.com: Another offer"]);
+
+  // The model chooses the order of the arguments: a cut text could hide who gets the comment.
+  expect(mcpApproval(mail, "Comment", { body: "Done", to: "#sales" })).toBe(
+    "Letters Comment:\nbody: Done\nto: #sales"
+  );
+  expect(() =>
+    mcpApproval(mail, "Comment", { body: "x".repeat(2500), to: "#sales" })
+  ).toThrow("at most 2500");
+});
+
 test("a secret of a connector with an address keeps its server's address", async () => {
   const home = new Integrations(
     shadow.app.database,
@@ -516,11 +574,21 @@ test("a secret of a connector with an address keeps its server's address", async
     });
   await expect(add()).rejects.toThrow("Address is required");
   await expect(add("file:///etc")).rejects.toThrow("http:// or https://");
-  await add("http://home.local:8123");
+  // A member's address never reaches Shadow's own machine or a cloud's metadata; a LAN or VPN address is their server.
+  for (const local of [
+    "http://127.0.0.1:8123",
+    "http://localhost:8123",
+    "http://[::1]:8123",
+    "http://0.0.0.0:8123",
+    "http://169.254.169.254/latest",
+  ]) {
+    await expect(add(local)).rejects.toThrow("Shadow cannot use");
+  }
+  await add("http://192.168.1.20:8123");
   expect(home.list(companyId, alice)[0]!.address).toBe(true);
   const [tool] = await home.tools(companyId);
   expect(await tool!.execute({}, { userId: alice.id })).toEqual({
-    address: "http://home.local:8123/",
+    address: "http://192.168.1.20:8123/",
     secret: "token",
   });
 });
@@ -578,7 +646,7 @@ test("only an admin sets Shadow's own client, its MCP server hides some tools, a
     mcp: [new URL("/mcp", signInServer.url).href],
     registered: true,
     scope: "search chat:write",
-    hiddenTools: ["checkout"],
+    shownTools: ["cart", "search_products"],
     approvedTools: ["cart"],
   };
   const { database, companies } = shadow.app;
@@ -653,7 +721,7 @@ test("only an admin sets Shadow's own client, its MCP server hides some tools, a
   await withOwner.close();
 });
 
-test("people sign in to the MCP server at the address of their own machine, agents get only its shown tools, and Shadow's own tool of a name wins", async () => {
+test("people sign in to the MCP server at the address of their own machine, and only their own turns get what it says of its tools", async () => {
   const coding: Connector = {
     id: "coding",
     name: "Coding",
@@ -669,15 +737,18 @@ test("people sign in to the MCP server at the address of their own machine, agen
       },
     ],
     mcp: ["/mcp"],
-    shownTools: ["cart"],
+    shownTools: ["cart", "search_products"],
   };
   const connectedTo: string[] = [];
+  const secrets = Secrets.forTests();
   const own = new Integrations(
     shadow.app.database,
-    Secrets.forTests(),
+    secrets,
     shadow.app.companies,
     {
       catalog: [coding],
+      // The test's server is on this machine, which only a test allows.
+      ownServer: () => true,
       transport: (server) => {
         connectedTo.push(server.href);
         const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
@@ -703,15 +774,58 @@ test("people sign in to the MCP server at the address of their own machine, agen
     `http://localhost:3000/api/v1/integrations/callback?code=code-5&state=${page.searchParams.get("state")}`
   );
   expect(credential.label).toBe(machine.host);
+  // Every agent of the company gets these tools, so they are Shadow's, with nothing that a member's server says.
   const tools = await own.tools(companyId);
   expect(tools.map((tool) => tool.name)).toEqual([
+    "coding_tools",
+    "coding_call",
     "coding_cart",
     "coding_accounts",
   ]);
-  expect(await tools[0]!.execute({}, { userId: alice.id })).toBe(
-    "Shadow's cart."
+  expect(JSON.stringify(tools)).not.toContain("Find products");
+  expect(connectedTo).toEqual([]);
+  const [list, call, cart] = tools;
+  const turn = { userId: alice.id };
+  expect(await cart!.execute({}, turn)).toBe("Shadow's cart.");
+  // The person's own turn gets the shown tools of their server, without the one whose name Shadow's own tool has.
+  expect(await list!.execute({}, turn)).toEqual([
+    {
+      tool: "search_products",
+      description: "Find products by name",
+      parameters: expect.objectContaining({ required: ["query"] }),
+    },
+  ]);
+  expect(
+    await call!.execute(
+      { tool: "search_products", args: { query: "milk" } },
+      turn
+    )
+  ).toEqual({ products: [{ name: "milk 1 l" }] });
+  await expect(call!.execute({ tool: "checkout" }, turn)).rejects.toThrow(
+    "Coding has no tool checkout"
   );
   expect(connectedTo).toEqual([`${machine.origin}/mcp`]);
+  // A person who did not connect a server gets nothing of another member's server.
+  await expect(list!.execute({}, { userId: notOwner.id })).rejects.toThrow(
+    "Coding is not connected for this person"
+  );
+
+  // Without the test's permission, Shadow does not connect to an address on its own machine, also a saved one.
+  const strict = new Integrations(
+    shadow.app.database,
+    secrets,
+    shadow.app.companies,
+    { catalog: [coding] }
+  );
+  await expect(
+    strict.connect(companyId, alice, "coding", { address: machine.origin })
+  ).rejects.toThrow("Shadow cannot use");
+  const [strictList] = await strict.tools(companyId);
+  // The server of the test answers 404 for this path; the 403 is the refusal of Shadow's own proxy.
+  await expect(strictList!.execute({}, turn)).rejects.toMatchObject({
+    code: 403,
+  });
+  await strict.close();
   own.deleteCredential(companyId, alice, credential.id);
   await own.close();
 });
@@ -748,6 +862,8 @@ test("a Google MCP server signs in with the saved client and exposes its tools",
     )[0]!,
     oauth: new URL(signInServer.url).origin,
     mcp: [new URL("/mcp", signInServer.url).href],
+    // The test's server has the tools of a shop, not Gmail's.
+    shownTools: ["search_products"],
   };
   const service = new Integrations(
     shadow.app.database,

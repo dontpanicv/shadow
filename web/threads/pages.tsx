@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { fileHref } from "../app/api.ts";
+import { fileHref, signedOut } from "../app/api.ts";
 import { queryClient } from "../app/query.ts";
 import type { ThreadSummary } from "../app/types.ts";
 import { ArtifactList, ArtifactPreview } from "../artifacts/panel.tsx";
@@ -134,13 +134,15 @@ function Thread({
       [key]
     )
   );
-  const { data: waiting = [] } = useLiveQuery({
+  const { data: kept = [] } = useLiveQuery({
     query: (q) =>
       q
         .from({ message: outbox })
         .where(({ message }) => eq(message.threadId, threadId))
         .orderBy(({ message }) => message.time),
   });
+  // Until Shadow says whose session this is, the outbox waits for its person and does not show.
+  const waiting = signedOut() ? [] : kept;
   const { running, approvals } = useThreadStream(
     companyId,
     threadId,

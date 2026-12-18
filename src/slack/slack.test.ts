@@ -104,7 +104,13 @@ test("a mention in a channel is a Shadow thread with the Slack thread before it,
   );
   const statusWrite = writes("chat.postMessage")[0]!;
   const status = statusWrite.body;
-  expect(status).toMatchObject({ channel: "C2", thread_ts: root });
+  // No message of the bot gets a link preview from Slack.
+  expect(status).toMatchObject({
+    channel: "C2",
+    thread_ts: root,
+    unfurl_links: false,
+    unfurl_media: false,
+  });
   expect(String(status.text)).toStartWith("Working");
   const answer = update.findLast((each) =>
     JSON.stringify(each.body).includes("Friday")
@@ -197,6 +203,38 @@ test("a DM goes to the person's own thread, and a notice they did not see comes 
           JSON.stringify(post.body).includes("Call Anna") &&
           JSON.stringify(post.body).includes("**The last matter.**")
       )
+  );
+
+  // A notification about the person's own thread sends only its title and link; the Morning brief sends all of it.
+  const dms = () =>
+    writes("chat.postMessage")
+      .filter((post) => post.body.channel === "D-U1")
+      .map((post) => JSON.stringify(post.body));
+  const personal = {
+    companyId: company.id,
+    userId: alice.id,
+    channelId: own.channelId,
+    threadId: own.id,
+  };
+  shadow.app.notifications.notify({
+    ...personal,
+    title: "Contract",
+    text: "The secret clause is in the mail.",
+  });
+  shadow.app.notifications.notify({
+    ...personal,
+    title: "Morning brief",
+    text: "**Needs you**: the offer for Anna.",
+    deliverWhole: true,
+  });
+  await until(
+    async () => dms(),
+    (posts) => posts.some((post) => post.includes("the offer for Anna"))
+  );
+  const contract = dms().find((post) => post.includes("Contract"))!;
+  expect(contract).not.toContain("secret clause");
+  expect(contract).toContain(
+    `/c/${company.id}/thread/${own.id}|Open in Shadow`
   );
   await close();
 });
@@ -384,7 +422,7 @@ test("the default goal lets Shadow listen in every channel, until an admin switc
   await close();
 });
 
-test("a group DM can answer without a mention under the default goal", async () => {
+test("a group DM message without a mention makes no channel, and no read, check, or turn, whatever the goals say", async () => {
   const { surface, company, writes, close } = await setup();
   surface.setDefaultGoal(company.id, alice, {
     wakeWhen: "product questions",
@@ -393,16 +431,6 @@ test("a group DM can answer without a mention under the default goal", async () 
   model.probability = 0.9;
   model.answer = "Profile API v2 uses the new endpoint.";
   slack.joined.add("G1");
-  slack.event({
-    type: "message",
-    channel_type: "mpim",
-    channel: "G1",
-    user: "U9",
-    text: "What is the Profile API v2?",
-    ts: (Date.now() / 1000 - 1).toFixed(6),
-  });
-  await Bun.sleep(20);
-  expect(surface.decisions(company.id, alice)).toEqual([]);
   const message = {
     type: "message",
     channel_type: "mpim",
@@ -412,22 +440,19 @@ test("a group DM can answer without a mention under the default goal", async () 
     ts: (Date.now() / 1000).toFixed(6),
   };
   slack.messages.G1 = [message];
+  const calls = slack.calls.length;
+  const threads = shadow.app.companies.allThreadsIn(company.id).length;
   slack.event(message);
-  await until(
-    async () => surface.decisions(company.id, alice),
-    (decisions) => decisions.some((decision) => decision.outcome === "replied")
-  );
-  expect(
-    writes("chat.postMessage").some((write) => write.body.channel === "G1")
-  ).toBe(true);
-  const group = shadow.app.companies
-    .channels(company.id, alice)
-    .find((channel) => channel.name.startsWith("group-dm"))!;
+  await Bun.sleep(50);
+  expect(slack.calls.slice(calls)).toEqual([]);
+  expect(surface.decisions(company.id, alice)).toEqual([]);
+  expect(writes("chat.postMessage")).toEqual([]);
   expect(
     shadow.app.companies
-      .threadsIn(company.id, null)
-      .some((thread) => thread.channelId === group.id)
+      .allChannelsIn(company.id)
+      .some((channel) => channel.slackPrivate)
   ).toBe(false);
+  expect(shadow.app.companies.allThreadsIn(company.id)).toHaveLength(threads);
   await close();
 });
 
@@ -779,6 +804,10 @@ test("an unasked turn offers a routine, and it becomes the person's own, posting
   const offer = writes("chat.postMessage").at(-1)!;
   expect(offer.body.thread_ts).toBe(root);
   expect(JSON.stringify(offer.body.blocks)).toContain("<@U1>, I can set up");
+  // The person sees what the routine does before they accept it.
+  expect(JSON.stringify(offer.body.blocks)).toContain(
+    "> Sum up the week's invoices."
+  );
   const value = JSON.parse(
     JSON.stringify(offer.body.blocks)
       .match(/"value":"(\{[^}]*\})"/)![1]!
@@ -855,5 +884,113 @@ test("a routine asked for in a person's own thread runs in their own channel, an
     name: "Mondays",
     channelId: personal.id,
   });
+  await close();
+});
+
+test("a notice or an offer goes only to a person who sees the thread, and an offer in a person's own thread is for their own channel", async () => {
+  const { company, close } = await setup();
+  const { companies } = shadow.app;
+  const bob = (await companies.memberByEmail(
+    company.id,
+    "bob@example.com",
+    "Bob"
+  ))!;
+  // A Slack group DM that Bob is not in: its threads have the realm of no person, as those of a public channel have.
+  const group = companies.syncPrivateSlackChannel(
+    company.id,
+    "G7",
+    "group DM",
+    "Group DM with Alice",
+    [alice.id]
+  );
+  const thread = await shadow.app.threads.startAgentThread(
+    company.id,
+    group.id,
+    "Salaries"
+  );
+  const [tell, suggest] = noticeTools(
+    companies,
+    shadow.app.notifications,
+    shadow.app.agenda,
+    shadow.app.slack,
+    async () => null,
+    company.id
+  );
+  const run = (tool: typeof tell, args: object, conversationId: number) =>
+    tool!.execute(
+      args as never,
+      { conversationId, taskId: crypto.randomUUID() } as never,
+      BACKGROUND_CONTEXT
+    );
+  const routine = {
+    kind: "routine",
+    name: "Salary review",
+    schedule: "0 9 * * 1",
+    instructions: "Sum up the salaries.",
+  };
+  await expect(
+    run(
+      tell,
+      { person: bob.email, text: "The salaries" },
+      thread.conversationId
+    )
+  ).rejects.toThrow("does not see this thread");
+  await expect(
+    run(suggest, { person: bob.email, ...routine }, thread.conversationId)
+  ).rejects.toThrow("does not see this thread");
+  expect(shadow.app.notifications.inbox(company.id, bob).notifications).toEqual(
+    []
+  );
+  await run(
+    tell,
+    { person: alice.email, text: "The salaries" },
+    thread.conversationId
+  );
+  expect(
+    shadow.app.notifications.inbox(company.id, alice).notifications
+  ).toHaveLength(1);
+
+  // The orchestrator sits in a channel that others see; its person's routine goes to their own channel.
+  const own = await shadow.app.threads.orchestrator(company.id, alice);
+  await run(suggest, { person: alice.email, ...routine }, own.conversationId);
+  expect(shadow.app.agenda.suggestions(company.id, alice)).toMatchObject([
+    {
+      name: "Salary review",
+      channelId: companies.personalChannelOf(company.id, alice).id,
+    },
+  ]);
+  await close();
+});
+
+test("a link preview in Slack shows only an artifact of a channel that every member sees", async () => {
+  const { company, support, writes, close } = await setup();
+  const own = await shadow.app.threads.orchestrator(company.id, alice);
+  const html = "<!doctype html><title>Numbers</title><p>Numbers</p>";
+  const shared = shadow.app.artifacts.create(
+    await shadow.app.threads.startAgentThread(company.id, support.id, "Plan"),
+    support.id,
+    { title: "Support plan", html, requestKey: crypto.randomUUID() }
+  );
+  // Alice is the first admin, whom the bot reads as: her own channel's artifact still shows nothing.
+  const personal = shadow.app.artifacts.create(
+    own,
+    shadow.app.companies.personalChannelOf(company.id, alice).id,
+    { title: "My salary", html, requestKey: crypto.randomUUID() }
+  );
+  slack.event({
+    type: "link_shared",
+    channel: "C2",
+    message_ts: "1.000001",
+    links: [shared, personal].map(({ id }) => ({
+      url: `http://shadow.test/a/${id}`,
+    })),
+  });
+  const [unfurl] = await until(
+    async () => writes("chat.unfurl"),
+    (unfurls) => unfurls.length === 1
+  );
+  expect(Object.keys(unfurl!.body.unfurls as object)).toEqual([
+    `http://shadow.test/a/${shared.id}`,
+  ]);
   await close();
 });

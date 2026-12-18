@@ -41,7 +41,7 @@ addresses, or code and data from employers or clients.
 - Shadow stays quiet by default: background work notifies a person only when they must act or asked for it, and a
   routine or reminder answers `QUIET` when nothing needs anyone.
 - In Slack (`src/slack/`), a mention or a DM is a person's request, and an admin's goal is the consent for
-  Shadow to listen: a channel's own goal there, the company's default goal in every other channel that an admin did
+  Shadow to listen: a channel's own goal there, the company's default goal in every other public channel that an admin did
   not switch off. A message there gets a cheap check, then a turn in the shared realm that answers only when a reply helps,
   else `QUIET` or `notices_tell` to one person; a turn for a person tells only that person. Ambient turns never act: for a routine or a reminder that someone asks
   for, they `notices_suggest` it, and it becomes that person's own, with their realm and credentials, only when they
@@ -71,7 +71,8 @@ addresses, or code and data from employers or clients.
   follows Linear states, adds `:ledger:` reactions, and closes a row that did not move for `EXPIRE_DAYS`. The review
   ends with the person's Morning brief, which code writes (`renderBrief` in `src/intake/brief.ts`) from what the review
   found: no agent runs and no model call writes it. It goes to the person's orchestrator with one notification, which
-  Slack also sends as a DM; a morning with nothing new, to do, or closed sends nothing. No review runs on Saturday and
+  Slack also sends as a DM, in full (`deliverWhole`): every other Slack DM of a private thread's notification has
+  only its title and link; a morning with nothing new, to do, or closed sends nothing. No review runs on Saturday and
   Sunday. The people of one tick run side by side (`PEOPLE_AT_ONCE`), and only a check with a stated time gets a model
   call of its own.
   Another notification needs a separate supported reason and a fresh
@@ -83,7 +84,9 @@ addresses, or code and data from employers or clients.
   VictoriaLogs and VictoriaMetrics addresses that every agent queries, the repositories where people's own agents keep notes, the members and their roles, the LLM provider and model, the usage, the facts, what Shadow learned, the name, and the
   server restart; an admin also sets the OAuth clients and reads agent feedback. A person's own Settings has only
   their integrations and account. Check with `Companies.requireAdmin` (`403`), or `isAdmin` for
-  what all companies share. The first of `allowed_emails` starts the company as its first admin; one admin stays.
+  what all companies share. The first of `allowed_emails` starts the company as its first admin; one admin stays. A
+  person whose email left `allowed_emails` keeps their rows and is a member for nothing: no route, turn, routine,
+  reminder, or intake serves them.
 - The channels that every member sees copy the public channels of the company's Slack: only the Slack bot
   (`src/integrations/slack-bot.ts`, through `Companies.syncSlackChannels`) makes, renames, or hides them, by
   `channel.slack_id`. People and agents make, rename, and merge away only private channels. The bot listens over
@@ -94,8 +97,9 @@ addresses, or code and data from employers or clients.
 - `src/linear/` files the company's Linear, read with the company key, into the channels that every member sees: the
   last 30 days once, then every 5 minutes. It is a company source, not a person's account, so the intake rule of
   private channels does not apply. An issue goes to channels whose Slack named its key or that got it before, and the
-  fast model chooses for the rest; most go nowhere. Filing writes `linear-YYYY-MM-DD.md`; a post goes only to Shadow,
-  never to Slack, at most `LINEAR_POSTS_PER_HOUR` in a channel, and never from the first read.
+  fast model chooses for the rest; most go nowhere. Filing writes `linear-YYYY-MM-DD.md`; an issue of a team that
+  Linear does not name as public goes nowhere; a post goes only to Shadow, never to Slack, at most
+  `LINEAR_POSTS_PER_HOUR` in a channel, and never from the first read.
 - A group DM or private Slack channel that mentions Shadow has one Shadow channel for its current Slack participants
   who are company members. Its Slack threads stay in matching Shadow threads. A reply without a mention is recorded
   there without starting an agent; a mention is the requester's turn with their credentials. Its shared `Realm` does
@@ -106,11 +110,25 @@ addresses, or code and data from employers or clients.
   names the `Realm` it serves: the person, or for an agent's turn `Threads.realm`, which is its thread's realm, or in a
   channel every member sees the person whose message the turn answers. Only background work that acts for no person
   uses the `all…` reads.
+- Private is the default in code, and sharing is the agent's explicit argument, never a person's approval. A turn of
+  an orchestrator or of a private channel's thread (`ThreadRef.realm` set) writes where other people see it only with
+  `shared: true` (`requireShared` in `src/companies/companies.ts`), which the prompt allows only when the person asked
+  to share there: every tool that starts a thread, sends to one, or makes a file, artifact, or routine in a named
+  channel checks it. An orchestrator's work starts in its person's own channel, as does the MCP `note`. A settled
+  thread gets a message only with `reopen: true`. Only a person makes an artifact public.
+- In a thread that other people see, a turn reads for all its readers: `recall`, `list_channels`, and `list_files`
+  use the thread's realm, and `recall` takes `mine: true` for the requester's private data. Only the person of a turn
+  reads its thoughts and the input and output of its tool steps there (`Threads.messages` with its `reader`). A
+  message that Shadow only keeps (`recordSlack`) is nobody's request: it never changes the person of a turn
+  (`isInput`).
 - An orchestrator (`ThreadRef.ownerId` set) belongs to one member: every route, tool, search, and memory that reads
   threads leaves out the orchestrators of other people. `send_to_thread` never goes from one orchestrator to
-  another; a thread of a channel sends to an orchestrator only to answer it, after that orchestrator sent it work.
+  another; a thread of a channel sends to an orchestrator only to answer it (`Threads.answers`): a thread that other
+  people see only in the turn that works on what that orchestrator sent, because the message runs with its person's
+  accounts.
 - People's own agents, such as Claude Code or Codex, reach Shadow only through `/mcp` (`src/mcp/`), with an OAuth
-  access token of better-auth's OAuth provider, never a session token. Each MCP tool acts as that person, through the
+  access token of better-auth's OAuth provider, never a session token. The web app signs in only with the signed
+  session cookie: there is no bearer session token, and `/api/auth/organization/…` answers `404`. Each MCP tool acts as that person, through the
   same service calls and realm as the JSON routes; `ask` reaches everything else through their orchestrator.
 - Every file and artifact belongs to a channel; nothing is company-wide. An orchestrator keeps its files and artifacts
   in its person's own channel (`Threads.placeOf`), as its thread sits in a channel that others see.
@@ -134,7 +152,7 @@ addresses, or code and data from employers or clients.
 ## Modules
 
 - `src/` is a modular monolith. A module (`accounts`, `companies`, `llm`, `integrations`, `artifacts`,
-  `browser`, `sources`, `computer`, `notifications`, `threads`, `search`, `routines`, `reminders`, `agenda`, `intake`, `linear`, `feedback`, `slack`, `mcp`) holds one domain: its service, routes, and tests. `src/platform/`
+  `browser`, `sources`, `notifications`, `threads`, `search`, `routines`, `reminders`, `agenda`, `intake`, `linear`, `feedback`, `slack`, `mcp`) holds one domain: its service, routes, and tests. `src/platform/`
   is shared code that knows no domain; `src/app/` composes the services and holds the route helpers.
 - A module uses only the modules before it in that list, through their `<module>.ts` file, or their `pages.ts` from
   routes. A module reads only the tables it owns. `test/architecture.test.ts` enforces these rules;
@@ -155,16 +173,19 @@ addresses, or code and data from employers or clients.
   of its MCP server in `approvedTools`.
 - The model calls only the core tools of channels, threads, files, and web search directly. Every other tool is
   script-only (`callers: ["tools"]`) and its name starts with its codemode namespace: `NAMESPACES` in
-  `src/threads/threads.ts`, or `<integration>_` for a connector, whose MCP server gives its tools.
+  `src/threads/threads.ts`, or `<integration>_` for a connector, whose MCP server gives its tools. A connector at a
+  person's own address (`Connector.address`, such as T3 Code) gives only `<id>_tools` and `<id>_call`, so what that
+  server says of its tools reaches only the turn that asks, and its traffic goes through an `Egress` that reaches
+  other machines but never Shadow's own.
 - A prompt section of the agents renders the same text until its content changes: no times and no order by time. Pi
   Durable adds each changed section to the conversation again, so a section that changes often repeats itself.
 - How Shadow talks (voice, length, humor) is only in `SOUL` in `src/threads/threads.ts`, the first section of every
   agent's prompt; `INSTRUCTIONS` and the task texts say how it works and never set a tone.
-- Only connector tools with an `approval` or in `approvedTools` wait for a person. All web traffic of agents goes through `Egress`
-  (`src/platform/egress.ts`), never a plain `fetch`. Only the work computer (`src/computer/`), one VM with its own
-  network, reaches the web without it; `scripts/install-computer-firewall.sh` keeps it off private addresses.
-- On the work computer, the commands of each realm run as its own guest user (`guestUser`), without `sudo`; the base
-  user only makes those users and keeps the shared desktop. `docs/computer.md` has the setup.
+- Only connector tools with an `approval` or in `approvedTools` wait for a person. A connector with another company's
+  MCP server names in `shownTools` every tool that agents get, so a tool that the server adds reaches no agent before
+  someone reads what it does: name there only tools that read or change the person's own data, and put a tool that
+  sends, invites, publishes, or shares in `approvedTools` too, or leave it out. All web traffic of agents goes through `Egress`
+  (`src/platform/egress.ts`), never a plain `fetch`.
 
 ## Design System
 
@@ -184,7 +205,8 @@ addresses, or code and data from employers or clients.
 - Do not introduce `mock.module()` in tests; use dependency injection.
 - Order functions top-down by call hierarchy, with entry points before their helpers.
 - Use JSDoc for exported user-facing code examples.
-- Every backend HTTP route declares `auth: 'required' | 'optional' | 'none'`.
+- Every backend HTTP route declares its `auth` (`RouteAuth`): `api` and `signedIn` make `required`, `withAuth` the
+  others, and `test/architecture.test.ts` lists each route that is not `required`.
 - Deletes are soft; nothing is ever removed. Set `deleted_at` and leave such rows out of every read; move a deleted
   file aside. A unique name gets `~<id>` when deleted, so the name is free again. `docs/data.md` has the rules.
 

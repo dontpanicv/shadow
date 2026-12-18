@@ -344,9 +344,9 @@ export interface Feedback {
   readonly id: string;
   readonly kind: "error" | "missing" | "better";
   readonly tool: string | null;
-  readonly summary: string;
-  readonly detail: string;
-  /** The thread of the turn; null when the admin does not see it. */
+  /** The text and the thread of the turn; null when the admin does not see that thread. */
+  readonly summary: string | null;
+  readonly detail: string | null;
   readonly threadId: string | null;
   readonly createdAt: number;
 }

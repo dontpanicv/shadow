@@ -29,9 +29,8 @@ const MAX_COMMITS = 100;
 
 /**
  * The company's sources: git repositories, such as its code and product docs, that Shadow keeps a copy of in
- * `data/sources/<name>` and pulls every 10 minutes. Agents search and read them with the `sources_` tools, and the work
- * computers get them in their shared folder. A token in `[git]` reads private repositories; it is given to git only for
- * each call and never written to the copies.
+ * `data/sources/<name>` and pulls every 10 minutes. Agents search and read them with the `sources_` tools. A token
+ * in `[git]` reads private repositories; it is given to git only for each call and never written to the copies.
  *
  * @example
  * const sources = new Sources("data/sources", [{ name: "docs", url: "https://github.com/acme/docs.git", branch: null, skills: [] }], null);
@@ -39,13 +38,12 @@ const MAX_COMMITS = 100;
  * await sources.search("refund", {});
  */
 export class Sources {
-  private changes = 0;
   private skillList: Skill[] = [];
   private pulling: Promise<void> | null = null;
   private timer: ReturnType<typeof setInterval> | undefined;
 
   constructor(
-    readonly directory: string,
+    private readonly directory: string,
     private readonly sources: readonly SourceConfig[],
     private readonly token: string | null,
     private readonly git: GitRunner = runGit
@@ -58,11 +56,6 @@ export class Sources {
 
   names(): string[] {
     return this.sources.map((source) => source.name);
-  }
-
-  /** Grows each time a pull changes a copy, so a copy of the copies, such as the work computer's, knows it is old. */
-  version(): number {
-    return this.changes;
   }
 
   /** The skills of the sources, as the newest pull found them, by source and path. */
@@ -99,26 +92,22 @@ export class Sources {
 
   private async pullAll(): Promise<void> {
     await mkdir(this.directory, { recursive: true });
-    let changed = false;
     // Together, so a large repository never holds back the small ones.
     await Promise.all(
       this.sources.map(async (source) => {
         try {
-          changed = (await this.pullOne(source)) || changed;
+          await this.pullOne(source);
         } catch (error) {
           console.error(`pulling the source ${source.name} failed`, error);
         }
       })
     );
-    if (changed) {
-      this.changes += 1;
-    }
     this.skillList = (
       await Promise.all(this.sources.map((source) => this.skillsOf(source)))
     ).flat();
   }
 
-  private async pullOne(source: SourceConfig): Promise<boolean> {
+  private async pullOne(source: SourceConfig): Promise<void> {
     const copy = join(this.directory, source.name);
     const env = this.envFor(source);
     if (!(await exists(join(copy, ".git")))) {
@@ -141,9 +130,8 @@ export class Sources {
       );
       await rm(copy, { recursive: true, force: true });
       await rename(partial, copy);
-      return true;
+      return;
     }
-    const before = await this.checked(["rev-parse", "HEAD"], env, copy);
     const branch =
       source.branch ??
       (await this.checked(["symbolic-ref", "--short", "HEAD"], env, copy));
@@ -155,7 +143,6 @@ export class Sources {
       copy
     );
     await this.checked(["clean", "--quiet", "-ffdx"], env, copy);
-    return (await this.checked(["rev-parse", "HEAD"], env, copy)) !== before;
   }
 
   /** The token as an HTTP header for the source's own address only, so git never sends it elsewhere. */

@@ -10,7 +10,11 @@ export interface RouteInput {
   readonly params: Readonly<Record<string, string | undefined>>;
 }
 export type AuthedInput = RouteInput & { readonly user: User };
-export type Handler = (input: RouteInput) => Promise<Response>;
+/** Who a route answers: only a signed-in person, also a person who is not signed in, or it never reads the session. */
+export type RouteAuth = "required" | "optional" | "none";
+type Handle = (input: RouteInput) => Promise<Response>;
+/** A route's handler, which declares its `auth`: `signedIn` and `api` make `required`, `withAuth` the others. */
+export type Handler = Handle & { readonly auth: RouteAuth };
 export type Route = readonly [
   method: "GET" | "POST" | "PUT" | "DELETE" | "*",
   path: `/${string}`,
@@ -65,7 +69,7 @@ export function signedIn(
   handler: (input: AuthedInput) => Promise<Response>,
   onSignedOut: () => Response
 ): Handler {
-  return async (input) => {
+  const route: Handle = async (input) => {
     const user = await currentUser(
       input.app.auth,
       input.request,
@@ -73,12 +77,25 @@ export function signedIn(
     );
     return user ? handler({ ...input, user }) : onSignedOut();
   };
+  return Object.assign(route, { auth: "required" as const });
 }
 
+/**
+ * Declares the `auth` of a route that does not use `signedIn`: one that answers without a signed-in person, or that
+ * checks the person in its own way. `test/server.test.ts` lists every route that is not `required`.
+ */
+export function withAuth(auth: RouteAuth, handler: Handle): Handler {
+  return Object.assign((input: RouteInput) => handler(input), { auth });
+}
+
+/** A JSON answer, which the browser never stores: the next person at that browser must not read it. */
 export function json(body: unknown, status = 200): Response {
   return new Response(clientJson(body), {
     status,
-    headers: { "content-type": "application/json;charset=utf-8" },
+    headers: {
+      "content-type": "application/json;charset=utf-8",
+      "cache-control": "no-store",
+    },
   });
 }
 
@@ -100,7 +117,10 @@ export function clientJson(body: unknown): string {
 const INLINE_TYPES =
   /^(image\/(png|jpeg|gif|webp|avif)|application\/pdf|text\/plain|audio\/|video\/)/;
 
-/** A stored file. Other kinds download, so that an uploaded web page or SVG never runs on this site. */
+/**
+ * A stored file, which the browser never stores. Other kinds download, so that an uploaded web page or SVG never runs
+ * on this site.
+ */
 export function fileResponse(path: string, name: string): Response {
   const file = Bun.file(path);
   const inline = INLINE_TYPES.test(file.type);
@@ -109,8 +129,7 @@ export function fileResponse(path: string, name: string): Response {
       "content-type": inline ? file.type : "application/octet-stream",
       "content-disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(name)}`,
       "x-content-type-options": "nosniff",
-      // A changed file keeps its id and address.
-      "cache-control": "no-cache",
+      "cache-control": "no-store",
     },
   });
 }

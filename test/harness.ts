@@ -71,10 +71,14 @@ export async function startTestApp(
     disableLogger: true,
   });
 
-  function call(path: string, options: CallOptions = {}): Promise<Response> {
+  /** A request to the server; `token` is a session's, which goes as the signed cookie that a browser sends. */
+  async function call(
+    path: string,
+    options: CallOptions = {}
+  ): Promise<Response> {
     const headers = new Headers(options.headers);
     if (options.token) {
-      headers.set("authorization", `Bearer ${options.token}`);
+      headers.set("cookie", await sessionCookie(options.token));
     }
     if (options.body !== undefined) {
       headers.set("content-type", "application/json");
@@ -108,8 +112,8 @@ export async function startTestApp(
   }
 
   /** The `cookie` header a browser sends for a signed-in session. */
-  async function sessionCookie(token: string): Promise<string> {
-    return `better-auth.session_token=${await signedCookie(token)}`;
+  function sessionCookie(token: string): Promise<string> {
+    return cookieOf(app, token);
   }
 
   async function close(): Promise<void> {
@@ -130,6 +134,13 @@ export async function startTestApp(
     sessionCookie,
     close,
   };
+}
+
+/** The `cookie` header of a session token for an app, signed as better-auth signs it. */
+export async function cookieOf(app: App, token: string): Promise<string> {
+  const { secret } = await app.auth.$context;
+  const signed = await serializeSignedCookie("", token, secret);
+  return `better-auth.session_token=${signed.slice(1)}`;
 }
 
 export function cookies(response: Response): string {

@@ -16,7 +16,10 @@ const KINDS: Record<Feedback["kind"], { label: string; icon: IconName }> = {
   better: { label: "Better way", icon: "forward" },
 };
 
-/** What the agents reported about Shadow, newest first; a report opens its thread when the admin sees it. */
+/**
+ * What the agents reported about Shadow, newest first; a report has its text and opens its thread when the admin sees
+ * that thread.
+ */
 export function FeedbackPage() {
   const { companyId } = route.useParams();
   const { data: reports = [], isReady } = useLiveQuery({
@@ -61,11 +64,11 @@ function FeedbackRow({
     <>
       <Icon name={kind.icon} />
       <span className="search-text">
-        <strong>{feedback.summary}</strong>
+        {feedback.summary ? <strong>{feedback.summary}</strong> : null}
         <span>
           {feedback.tool ? `${kind.label} · ${feedback.tool}` : kind.label}
         </span>
-        <span>{feedback.detail}</span>
+        {feedback.detail ? <span>{feedback.detail}</span> : null}
       </span>
       <span className="meta">{day(feedback.createdAt)}</span>
     </>

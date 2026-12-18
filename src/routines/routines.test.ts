@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Context, Message } from "@earendil-works/pi-ai";
 import { Type } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
@@ -745,4 +746,35 @@ test("agents create routines and test scripts", async () => {
   expect(toolResults.at(-1)).toContain(
     "The agent would get:\nhello\n[\n  1,\n  2\n]"
   );
+});
+
+test("a turn without a person changes no routine", async () => {
+  const routine = shadow.app.routines.create(companyId, channelId, {
+    id: crypto.randomUUID(),
+    name: "Numbers",
+    schedule: "0 9 * * 1",
+    instructions: "Sum up the week.",
+    createdBy: alice.id,
+  });
+  // A thread that no person wrote in, as the one of an ambient turn.
+  const thread = await shadow.app.threads.startAgentThread(
+    companyId,
+    channelId,
+    "Nobody asked"
+  );
+  const update = (await shadow.app.routines.tools(companyId)).find(
+    (tool) => tool.name === "routines_update"
+  )!;
+  await expect(
+    update.execute(
+      { routine: routine.id, post_in_slack: true } as never,
+      { conversationId: thread.conversationId, taskId: "update-1" } as never,
+      BACKGROUND_CONTEXT
+    )
+  ).rejects.toThrow("Only a person's own request changes a routine.");
+  expect(
+    shadow.app.routines
+      .inCompany(companyId, alice.id)
+      .find(({ id }) => id === routine.id)!.postInSlack
+  ).toBe(false);
 });

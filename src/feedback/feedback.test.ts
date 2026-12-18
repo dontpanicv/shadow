@@ -64,11 +64,21 @@ test("an agent reports once per call, and only the server's owner reads the repo
   expect(() => feedback.list("home", bob)).toThrow("Only an admin can do this");
 });
 
-test("an admin reads a report from another person's private thread without its link", async () => {
+test("an admin reads a report from another person's private thread without its text and its link", async () => {
   const { feedback, report } = setup();
   await report(2, "task-2", "Private");
 
-  expect(feedback.list("home", alice)[0]?.threadId).toBeNull();
+  expect(feedback.list("home", alice)).toEqual([
+    {
+      id: expect.any(String),
+      kind: "missing",
+      tool: "phone_alarm",
+      summary: null,
+      detail: null,
+      threadId: null,
+      createdAt: expect.any(Number),
+    },
+  ]);
 });
 
 test("a dismissed report leaves the list", async () => {

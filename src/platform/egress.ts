@@ -11,6 +11,7 @@ const PRIVATE = blockList([
   ["172.16.0.0", 12],
   ["192.0.0.0", 24],
   ["192.0.2.0", 24],
+  ["192.88.99.0", 24],
   ["192.168.0.0", 16],
   ["198.18.0.0", 15],
   ["198.51.100.0", 24],
@@ -18,11 +19,16 @@ const PRIVATE = blockList([
   ["224.0.0.0", 4],
   ["240.0.0.0", 4],
   ["::", 96],
+  ["::ffff:0:0:0", 96],
   ["64:ff9b::", 96],
   ["64:ff9b:1::", 48],
+  // Teredo and 6to4 carry an IPv4 address, which can be a private one.
+  ["2001::", 32],
   ["2001:db8::", 32],
+  ["2002::", 16],
   ["fc00::", 7],
   ["fe80::", 10],
+  ["fec0::", 10],
   ["ff00::", 8],
 ]);
 /** Loopback, link-local, unspecified, and multicast addresses: this machine, or no machine of a network. */
@@ -34,6 +40,13 @@ const LOCAL = blockList([
   ["::", 127],
   ["fe80::", 10],
   ["ff00::", 8],
+]);
+/** The metadata services of clouds that are not at a link-local address: of Alibaba, Oracle, AWS, and Google. */
+const METADATA = blockList([
+  ["100.100.100.200", 32],
+  ["192.0.0.192", 32],
+  ["fd00:ec2::254", 128],
+  ["fd20:ce::254", 128],
 ]);
 /** The most bytes of a proxy request before its tunnel opens. */
 const MAX_REQUEST = 16 * 1024;
@@ -52,19 +65,38 @@ export function isLocal(address: string): boolean {
   return family !== 0 && LOCAL.check(address, family === 4 ? "ipv4" : "ipv6");
 }
 
-/** The address of a host, resolved once; refused when any of its addresses is not `allowed`. */
+/**
+ * Whether an IP address can be a person's own server: a machine of the internet, a LAN, or a VPN, and not this
+ * machine, a link-local address, or the metadata service of a cloud.
+ */
+export function isOtherMachine(address: string): boolean {
+  const family = isIP(address);
+  return (
+    family !== 0 &&
+    !isLocal(address) &&
+    !METADATA.check(address, family === 4 ? "ipv4" : "ipv6")
+  );
+}
+
+/**
+ * The address of a host, resolved once; refused when any of its addresses is not `allowed`. With `first`, its first
+ * allowed address serves, for a name on a LAN that also has a link-local address.
+ */
 export async function resolvePublic(
   host: string,
-  allowed: (address: string) => boolean = isPublic
+  allowed: (address: string) => boolean = isPublic,
+  first = false
 ): Promise<string> {
   const bare = host.replace(/^\[(.*)\]$/, "$1");
   const addresses = isIP(bare)
     ? [bare]
     : (await lookup(bare, { all: true })).map((entry) => entry.address);
-  if (addresses.length === 0 || !addresses.every(allowed)) {
+  const address =
+    first || addresses.every(allowed) ? addresses.find(allowed) : undefined;
+  if (!address) {
     throw new Error(`${host} is not a public address`);
   }
-  return addresses[0]!;
+  return address;
 }
 
 /**
@@ -76,7 +108,9 @@ export class Egress {
   private listening: Promise<number> | undefined;
 
   constructor(
-    private readonly allowed: (address: string) => boolean = isPublic
+    private readonly allowed: (address: string) => boolean = isPublic,
+    /** See `resolvePublic`. */
+    private readonly first = false
   ) {}
 
   /** The proxy's port; the first call starts it. */
@@ -199,7 +233,7 @@ export class Egress {
 
   /** A connection to the one address of `host` that was checked. */
   private async open(host: string, port: number): Promise<Socket> {
-    const address = await resolvePublic(host, this.allowed);
+    const address = await resolvePublic(host, this.allowed, this.first);
     return new Promise((resolve, reject) => {
       const socket = connect({ host: address, port }, () => resolve(socket));
       // It stays: an error before the pipe takes the socket must not end Shadow; one after it is a no-op.

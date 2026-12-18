@@ -52,8 +52,8 @@ export const companyApiRoutes: readonly Route[] = [
         headers: {
           "content-type": picture.contentType,
           "x-content-type-options": "nosniff",
-          // A new picture gets a new id, so this one never changes.
-          "cache-control": "private, max-age=31536000, immutable",
+          // The browser never stores what needs a sign-in.
+          "cache-control": "no-store",
         },
       });
     }),

@@ -31,6 +31,11 @@ const CHANNEL_EVENTS = new Set([
   "channel_unarchive",
   "channel_deleted",
 ]);
+/** The message subtypes that say a channel became private or public: Slack has no event of its own for that. */
+const CONVERSIONS = new Set([
+  "channel_convert_to_private",
+  "channel_convert_to_public",
+]);
 
 /** The Slack bot of a company, for its admins; the tokens never leave the server. */
 export interface SlackBotStatus {
@@ -570,9 +575,15 @@ export class SlackBot {
     }
   }
 
-  private event(companyId: string, event: { readonly type: string }): void {
+  private event(
+    companyId: string,
+    event: { readonly type: string; readonly subtype?: string }
+  ): void {
     this.heard(companyId);
-    if (CHANNEL_EVENTS.has(event.type)) {
+    const listChanged =
+      CHANNEL_EVENTS.has(event.type) ||
+      (event.type === "message" && CONVERSIONS.has(event.subtype ?? ""));
+    if (listChanged) {
       // The list changes at once; a new channel gets its history, and the others have nothing to read from now.
       const listed = this.enqueue(companyId, "live", (token) =>
         this.listChannels(companyId, token)
@@ -605,7 +616,7 @@ export class SlackBot {
       );
     }
     // After the mirror kept a message, the module that talks in Slack sees it, and the other conversation events.
-    if (this.surface && !CHANNEL_EVENTS.has(event.type)) {
+    if (this.surface && !listChanged) {
       const { surface } = this;
       this.enqueue(companyId, "live", () =>
         surface.event(companyId, event as Record<string, unknown>)

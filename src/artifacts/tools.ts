@@ -1,5 +1,6 @@
 import { Type } from "@earendil-works/pi-ai";
 import { type ConversationId, defineTool } from "@earendil-works/pi-durable";
+import { requireShared } from "../companies/companies.ts";
 import type { Artifact, ArtifactCompanies, Artifacts } from "./artifacts.ts";
 
 const idParameter = Type.String({ description: "The artifact id" });
@@ -18,11 +19,19 @@ export function artifactTools(
     }
     return thread;
   };
-  /** The channel an artifact belongs to: the named one, or the thread's; for an orchestrator its person's own. */
+  /**
+   * The channel an artifact belongs to: the named one, or the thread's; for an orchestrator its person's own. A
+   * private thread names a channel that others see only with `shared`: see `requireShared`.
+   */
   const placeOf = (
-    thread: { readonly channelId: string; readonly ownerId: string | null },
+    thread: {
+      readonly channelId: string;
+      readonly ownerId: string | null;
+      readonly realm: string | null;
+    },
     realm: string | null,
-    channel: string | undefined
+    channel: string | undefined,
+    shared: boolean | undefined
   ) => {
     if (channel !== undefined) {
       const name = channel.replace(/^#/, "");
@@ -34,6 +43,7 @@ export function artifactTools(
           `There is no channel #${name}. list_channels shows the channels.`
         );
       }
+      requireShared(thread, named, shared);
       return named.id;
     }
     if (thread.ownerId === null) {
@@ -62,41 +72,37 @@ export function artifactTools(
     }
     return artifact;
   };
-  const visibility = Type.Optional(
-    Type.Union([Type.Literal("members"), Type.Literal("public")], {
-      description:
-        "members: only members of this company, signed in. public: anyone with the link, such as a customer or a partner. Default members; choose public only when they want to share it outside the company.",
-    })
-  );
-
   return [
     defineTool({
       name: "artifacts_create",
-      description: `Make an artifact and give its link to the people. It belongs to the channel of this thread, or to another channel you name, and stays there after the thread is settled; the orchestrator's belong to its person's own channel. Before you make one, look for an artifact to change with artifacts_list or recall. Never use an artifact to keep facts or a list; save files and say them in your answer. ${artifacts.runtime}`,
+      description: `Make an artifact and give its link to the people. It belongs to the channel of this thread, or to another channel you name, and stays there after the thread is settled; the orchestrator's belong to its person's own channel. Only the signed-in members who see its channel open it; to share it outside the company, the person makes it public in its panel. Before you make one, look for an artifact to change with artifacts_list or recall. Never use an artifact to keep facts or a list; save files and say them in your answer. ${artifacts.runtime}`,
       parameters: Type.Object({
         title: Type.String({
           description: "A short title; link previews show it",
         }),
         html: Type.String({ description: "The whole HTML document" }),
-        visibility,
         channel: Type.Optional(
           Type.String({
             description:
               "The name of the channel it belongs to, such as recipes, when it is not this thread's channel",
           })
         ),
+        shared: Type.Optional(
+          Type.Boolean({
+            description:
+              "From a person's own thread or private channel: true for a channel that other people see. Only when the person asked to share it there",
+          })
+        ),
       }),
       // The request key comes from the task, so a rerun after a crash finds the artifact it made before.
       replay: "safe",
-      execute: async ({ channel, ...args }, api) => {
+      // Only the title and the HTML come from the agent: a person makes an artifact public, in its panel.
+      execute: async ({ channel, shared, title, html }, api) => {
         const thread = threadOf(api.conversationId);
         const artifact = artifacts.create(
           thread,
-          placeOf(thread, await realmOf(api.conversationId), channel),
-          {
-            ...args,
-            requestKey: `${companyId}:${api.taskId}`,
-          }
+          placeOf(thread, await realmOf(api.conversationId), channel, shared),
+          { title, html, requestKey: `${companyId}:${api.taskId}` }
         );
         return text(
           `Made the artifact.\n${describe(artifact)}\nShow it in your answer with ![${artifact.title}](artifact:${artifact.id}).`
@@ -107,19 +113,18 @@ export function artifactTools(
     defineTool({
       name: "artifacts_update",
       description:
-        "Replace the HTML, title, or visibility of an artifact. Its data stays, so read it with artifacts_data before you change how the page stores it.",
+        "Replace the HTML or title of an artifact. Its data stays, so read it with artifacts_data before you change how the page stores it.",
       parameters: Type.Object({
         id: idParameter,
         title: Type.Optional(Type.String()),
         html: Type.Optional(
           Type.String({ description: "The whole new HTML document" })
         ),
-        visibility,
       }),
       replay: "safe",
-      execute: async ({ id, ...changes }, api) =>
+      execute: async ({ id, title, html }, api) =>
         text(
-          `Changed the artifact.\n${describe(artifacts.update(companyId, (await artifactOf(id, api.conversationId)).id, changes))}`
+          `Changed the artifact.\n${describe(artifacts.update(companyId, (await artifactOf(id, api.conversationId)).id, { title, html }))}`
         ),
     }),
 

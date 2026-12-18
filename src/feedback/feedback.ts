@@ -14,9 +14,9 @@ export interface Feedback {
   readonly kind: (typeof FEEDBACK_KINDS)[number];
   /** The tool it is about, if any. */
   readonly tool: string | null;
-  readonly summary: string;
-  readonly detail: string;
-  /** The thread of the turn, only when the reader sees it. */
+  /** The text and the thread of the turn, only when the reader sees that thread. */
+  readonly summary: string | null;
+  readonly detail: string | null;
   readonly threadId: string | null;
   readonly createdAt: number;
 }
@@ -42,7 +42,8 @@ const COLUMNS =
 
 /**
  * The reports that agents write about Shadow: failed tools, missing tools, and better ways. Only an admin
- * reads them, also those from other people's private turns, but without a link to a thread they do not see.
+ * reads them. A report from a thread that the admin does not see, such as another person's private one, has its
+ * kind, tool, and time, but no text and no link.
  */
 export class FeedbackReports {
   constructor(
@@ -88,13 +89,11 @@ export class FeedbackReports {
           `SELECT ${COLUMNS} FROM feedback WHERE company_id = ? AND deleted_at IS NULL ORDER BY created_at DESC`
         )
         .all(companyId) as Feedback[]
-    ).map((feedback) => ({
-      ...feedback,
-      threadId:
-        feedback.threadId && seen.has(feedback.threadId)
-          ? feedback.threadId
-          : null,
-    }));
+    ).map((feedback) =>
+      feedback.threadId && seen.has(feedback.threadId)
+        ? feedback
+        : { ...feedback, summary: null, detail: null, threadId: null }
+    );
   }
 
   dismiss(companyId: string, user: User, id: string): void {

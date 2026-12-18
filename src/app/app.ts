@@ -6,7 +6,6 @@ import { Agenda } from "../agenda/agenda.ts";
 import { Artifacts } from "../artifacts/artifacts.ts";
 import { Browser, browserRequirements } from "../browser/browser.ts";
 import { Companies } from "../companies/companies.ts";
-import { Computer } from "../computer/computer.ts";
 import { FeedbackReports } from "../feedback/feedback.ts";
 import { Intake } from "../intake/intake.ts";
 import { LEDGER_EMOJI } from "../intake/ledger.ts";
@@ -58,7 +57,6 @@ export interface App {
   readonly feedback: FeedbackReports;
   readonly slack: SlackSurface;
   readonly sources: Sources;
-  readonly computer: Computer;
 }
 
 /** Everything the modules need from this machine, checked before Shadow starts. */
@@ -120,7 +118,13 @@ export async function createApp(
       );
   };
   const pictures = new ProfilePictures(database);
-  const companies = new Companies(database, auth, pictures, reloadTools);
+  const companies = new Companies(
+    database,
+    auth,
+    pictures,
+    config.allowedEmails,
+    reloadTools
+  );
   const integrations = new Integrations(database, resolvedSecrets, companies, {
     baseUrl: config.baseUrl,
     googleClient: config.google,
@@ -138,11 +142,6 @@ export async function createApp(
     config.sources,
     config.gitToken
   );
-  const computer = new Computer(
-    join(config.dataDirectory, "computer"),
-    undefined,
-    sources
-  );
   const notifications = new Notifications(database, companies);
   // The recall port points at the indexer too; files read as search reads them.
   // The routine tools come from routines, which runs its work in threads.
@@ -153,7 +152,6 @@ export async function createApp(
     integrations,
     artifacts,
     browser,
-    computer,
     sources,
     notifications,
     {
@@ -372,7 +370,6 @@ export async function createApp(
     feedback,
     slack,
     sources,
-    computer,
   };
 }
 

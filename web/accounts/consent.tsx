@@ -5,11 +5,13 @@ import { oauthQuery } from "./login.tsx";
 
 /**
  * Where the person allows their own agent, such as Claude Code, to use Shadow as them. better-auth's OAuth provider
- * sends them here with a signed query, which the answer sends back.
+ * sends them here with a signed query, which the answer sends back. Any client can register itself with any name, so
+ * the page also shows where the access goes.
  */
 export function ConsentPage() {
   const query = oauthQuery("/consent") ?? location.search.slice(1);
   const clientId = new URLSearchParams(query).get("client_id") ?? "";
+  const host = redirectHost(query);
   const [client, setClient] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -55,7 +57,10 @@ export function ConsentPage() {
       >
         <div className="mark">
           <Mark size="large" />
-          <h1>{client ?? "An agent"} wants to use Shadow as you</h1>
+          <h1>
+            {client ?? "An agent"}
+            {host && ` at ${host}`} wants to use Shadow as you
+          </h1>
         </div>
         <Button
           autoFocus
@@ -68,4 +73,15 @@ export function ConsentPage() {
       </form>
     </main>
   );
+}
+
+/**
+ * Where the sign-in sends its code: the host of the redirect address in the signed query, or the scheme of an app's
+ * own address, such as `cursor:`. better-auth sends the code only there, and refuses a query that someone changed.
+ */
+export function redirectHost(query: string): string {
+  const address = URL.parse(
+    new URLSearchParams(query).get("redirect_uri") ?? ""
+  );
+  return address ? address.host || address.protocol : "";
 }

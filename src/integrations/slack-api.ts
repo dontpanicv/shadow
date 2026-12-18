@@ -47,7 +47,7 @@ export class SlackApi {
 
   /**
    * The answer of a method that writes, such as chat.postMessage, with a JSON body that can hold blocks; it waits when
-   * Slack asks for fewer requests, as `call` does.
+   * Slack asks for fewer requests, as `call` does. Every chat.postMessage has `unfurl_links` and `unfurl_media` off.
    */
   async post(
     token: string,
@@ -64,7 +64,12 @@ export class SlackApi {
             authorization: `Bearer ${token}`,
             "content-type": "application/json; charset=utf-8",
           },
-          body: JSON.stringify(body),
+          // Slack shows no preview of a link in a message of the bot: a preview can show what not everyone there sees.
+          body: JSON.stringify(
+            method === "chat.postMessage"
+              ? { ...body, unfurl_links: false, unfurl_media: false }
+              : body
+          ),
           signal,
         }
       );

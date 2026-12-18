@@ -3,7 +3,7 @@ import { oauthProvider } from "@better-auth/oauth-provider";
 import { betterAuth } from "better-auth";
 import { APIError } from "better-auth/api";
 import { getMigrations } from "better-auth/db/migration";
-import { bearer, organization } from "better-auth/plugins";
+import { organization } from "better-auth/plugins";
 
 export interface AuthOptions {
   readonly database: Database;
@@ -67,7 +67,6 @@ export function createAuth(options: AuthOptions) {
           },
         },
       }),
-      bearer(),
       // People's own agents, such as Claude Code or Codex, register themselves and sign in as the person.
       oauthProvider({
         loginPage: "/login",
@@ -119,8 +118,8 @@ export async function migrateAuth(auth: Auth): Promise<void> {
 }
 
 /**
- * The signed-in user of a request, from its session cookie or bearer token. A session whose email left
- * `allowedEmails` signs in nobody.
+ * The signed-in user of a request, from its session cookie. A session whose email left `allowedEmails` signs in
+ * nobody.
  */
 export async function currentUser(
   auth: Auth,

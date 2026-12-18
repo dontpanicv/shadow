@@ -17,6 +17,14 @@ Slack needs `slackcli` in the Shadow service's `PATH`; install it, for example w
 
 The sign-in pages return to Shadow at `base_url/api/v1/integrations/callback`. The person signs in in the same browser session used to start the connection.
 
+Agents get only the tools of another company's MCP server that Shadow's catalog names (`shownTools` in
+`src/integrations/catalog.ts` and `google.ts`): the ones that read, and the ones that change the person's own data
+there. A tool that sends a message or an invitation, publishes, or shares with other people is in the catalog only
+with the person's approval of each call. So a tool that a server adds or renames reaches no agent until someone adds
+it to the catalog after a look at what it does; Shadow logs each such tool once, as "… has tools that the catalog does
+not name". Mail goes out only through `google_send_draft` and a Drive file is shared only through
+`google_drive_share`, not through the tools of Google's servers that do the same without an approval.
+
 ## Google Workspace MCP
 
 Gmail offers search, thread and message reading, labels, trash, spam, and drafts with attachments. Drive offers file search, read as text, download, copy, create, and upload. Docs, Sheets, and Slides expose their official read and edit tools, with comments. Calendar reads events and free time, and it creates, changes, deletes, and answers events after the person allows each call, because they can email the guests. With "Read for me" on a Calendar account, the person's Morning brief lists the day's events of its own calendar, read from Google's REST API (`events` of the connector); nothing else reads it. For what the MCP servers cannot do, Gmail and Drive also have Shadow's own tools on Google's REST API, with the same sign-in: `google_send_draft` and `google_drive_share` and `google_drive_unshare` wait until the person allows each call; `google_save_attachment` and `google_drive_download` save a file to the thread's channel; `google_drive_update_file` uploads a new version, renames, moves, stars, or trashes a file. A tool argument `shadow-file:<file id>` gives an MCP tool the bytes of a company file as base64, such as Drive's `base64Content` or a draft attachment's `content`. When Shadow asks for a scope that a sign-in does not have, Settings shows **Connect again** on the account; signing in again to the same account renews it, and it keeps its id and **Read for me**.
@@ -50,7 +58,9 @@ admin connects the bot once in Company settings, where the info button next to *
 Shadow checks both tokens with Slack, keeps them encrypted, lists the public channels at once, and then listens: Slack
 sends each event over the connection, and nothing reads Slack on a timer. A new Slack channel gets its channel, with
 Slack's purpose as its summary; a renamed one is renamed; one that Slack archives or deletes is hidden with its threads
-until Slack has it again. Slack's general channel takes over `#general`, where each person's own thread lives.
+until Slack has it again. A channel that becomes private in Slack is hidden in the same way, and Shadow keeps no
+message that Slack sends with the type of a private conversation. Slack's general channel takes over `#general`, where
+each person's own thread lives.
 
 A new channel also gets the last 30 days of its Slack channel at once: the bot joins it, and keeps each day as one
 Markdown file of the channel, `slack-YYYY-MM-DD.md`: each message with its author and time, the replies of its thread
@@ -89,16 +99,19 @@ People talk to Shadow in Slack as on the web; `src/slack/` is the second app.
   top of that channel, and each reply in a thread that Shadow follows, goes through a cheap check with the fast model:
   a message that is clearly not for Shadow costs nothing more. A message that passes starts a turn, which answers only
   when a reply clearly helps, else stays quiet, or tells one person privately. When someone asks for recurring work or a
-  reminder there, Shadow offers it to them with **Set it up**: it becomes their own routine, with their accounts and
+  reminder there, Shadow offers it to them with **Set it up**, and shows what the routine does with each run: it becomes their own routine, with their accounts and
   posting in the channel, only when they click it; another person's click does nothing. Shadow posts at most 4 such replies an
   hour in a channel, never acts unasked, and stops in a thread that someone mutes. **Listening decisions** shows each
   decision without the text of messages.
 - **Approvals**: an action that waits for a person's approval, such as sending mail, asks them in a Slack DM with
   Allow and Deny.
 - **Notices**: each notification that a person has not seen, such as a reminder or the morning review, comes as a DM
-  too, with all of its text, so the whole Morning brief reads in Slack. A routine with `post_in_slack` posts each answer in its channel's Slack channel; a quiet run posts nothing.
+  too. A notification about a thread or a channel that belongs to one person has only its title and the link there, so
+  their private text stays in Shadow; the Morning brief is the exception, and reads whole in Slack. Others have all
+  of their text. A routine with `post_in_slack` posts each answer in its channel's Slack channel; a quiet run posts nothing.
 - **Home tab**: what waits for the person, and their routines and reminders.
-- **Links**: a link to an artifact shows its title.
+- **Links**: a link to an artifact of a channel that every member sees shows its title. Slack shows no preview of
+  the links in Shadow's own messages.
 
 Each person's own Slack account below stays theirs.
 
@@ -157,6 +170,12 @@ connected apps.
 Agents use the MCP server of the person's own T3 Code: they list its projects, start a thread in a project, or in a new
 worktree of it, with a task, and read, answer, wait for, or stop its threads. Shadow gets only these tools; the others
 serve an agent inside a T3 Code thread.
+
+T3 Code and Pipes run at an address that a person gives, so their servers are the person's own. The agents of the
+company get two tools of Shadow for each: `t3_tools` or `pipes_tools` gives the names, descriptions, and parameters of
+the server's tools, and `t3_call` or `pipes_call` calls one. What a person's server says of its tools reaches only the
+turns of that person. The address can be on a LAN or a VPN. Shadow refuses its own machine, such as `localhost`, a
+link-local address, and the metadata service of a cloud, when the person saves the address and at each connection.
 
 In Settings, **Connect** asks for the address of the T3 Code server, such as `http://my-mac:3774`. Shadow and the
 browser of the sign-in must both reach that address, because T3 Code gives tokens only for the address that the

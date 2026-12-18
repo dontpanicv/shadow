@@ -395,7 +395,7 @@ test("an agent starts a thread in another channel, gets the answer back, and can
     (results) => results.some((result) => result.includes("already passed"))
   );
   expect(toolResults).toContainEqual(
-    `Started [What's for dinner?](thread:${dinner.id}) in #food.`
+    `Started [What's for dinner?](thread:${dinner.id}) in #food (every member sees it).`
   );
   expect(toolResults).toContainEqual(
     `Sent to [Ask #food what's for dinner](thread:${asked.id}).`
@@ -594,9 +594,17 @@ test("an agent lists the channels of its company and cannot reach a thread of an
     "List the channels"
   );
   await idle(home.id, listing.id);
-  // Names only, with whose each channel is; search_channels gives the threads.
-  expect(toolResults).toContainEqual(
-    "#general\n#alice (private, the person's own)"
+  // Names only, with who sees each channel; search_channels gives the threads. A thread that every member sees
+  // lists no private channel of the person it answers; their own thread lists them.
+  expect(toolResults).toContainEqual("#general (every member sees it)");
+  const own = await shadow.app.threads.orchestrator(home.id, alice);
+  await shadow.app.threads.send(own.id, alice, "List the channels");
+  await until(
+    async () => toolResults,
+    (results) =>
+      results.includes(
+        "#general (every member sees it)\n#alice (private, the person's own)"
+      )
   );
 
   const tell = await shadow.app.threads.create(
@@ -657,7 +665,155 @@ test("a thread of a channel only answers an orchestrator that asked it, and no o
   }
 });
 
-/** Posts a multipart form with a bearer token or a session cookie. */
+/** Runs a script as the agent of a thread, for Alice, and gives what the script answered. */
+async function runIn(threadId: string, code: string): Promise<string> {
+  const before = toolResults.length;
+  await shadow.app.threads.send(threadId, alice, `Run code: ${code}`);
+  const results = await until(
+    async () => toolResults.slice(before),
+    (added) => added.some((result) => result.startsWith("Script"))
+  );
+  return results.find((result) => result.startsWith("Script"))!;
+}
+
+test("private is the default: a person's own thread writes where others see it only with shared, and a settled thread opens only with reopen", async () => {
+  const home = await shadow.app.companies.create(alice, "Private first");
+  const { companies, threads } = shadow.app;
+  const own = companies.personalChannelOf(home.id, alice);
+  const general = companies.channels(home.id, alice)[0]!;
+  const orchestrator = await threads.orchestrator(home.id, alice);
+  const titled = (title: string) =>
+    companies.allThreadsIn(home.id).find((thread) => thread.title === title);
+
+  // Without a channel, the orchestrator's work starts in its person's own channel, not in the channel it sits in.
+  expect(
+    await runIn(
+      orchestrator.id,
+      'text(await tools.start_thread({ message: "Plan my week", title: "My week" }));'
+    )
+  ).toContain("in #alice (private, the person's own).");
+  const week = titled("My week")!;
+  expect(week.channelId).toBe(own.id);
+
+  // A channel that others see needs `shared`: the error says who sees it, and nothing starts.
+  expect(
+    await runIn(
+      orchestrator.id,
+      'text(await tools.start_thread({ message: "Book a room", title: "Offsite", channel: "general" }));'
+    )
+  ).toContain("#general is not private: every member sees it.");
+  expect(titled("Offsite")).toBeUndefined();
+  expect(
+    await runIn(
+      orchestrator.id,
+      'text(await tools.start_thread({ message: "Book a room", title: "Offsite", channel: "general", shared: true }));'
+    )
+  ).toContain("in #general (every member sees it).");
+  const offsite = titled("Offsite")!;
+  expect(offsite.channelId).toBe(general.id);
+  await idle(home.id, offsite.id).catch(() => undefined);
+
+  // The same for a message from a private thread to a thread that others see, and a settled thread needs `reopen`.
+  const send = (args: string) =>
+    runIn(
+      week.id,
+      `text(await tools.send_to_thread({ thread: "${offsite.id}", message: "And lunch"${args} }));`
+    );
+  expect(await send("")).toContain("#general is not private");
+  companies.setThreadSettled(home.id, offsite.id, alice, true);
+  expect(await send(", shared: true")).toContain("is settled.");
+  expect(await send(", shared: true, reopen: true")).toContain("Sent to");
+  expect(titled("Offsite")!.settledAt).toBeNull();
+});
+
+test("in a thread that others see, only the person of a turn reads what its tools took and gave, and a kept Slack reply is nobody's request", async () => {
+  const home = await shadow.app.companies.create(alice, "Readers");
+  await shadow.app.companies.addMember(home.id, alice, bob.email);
+  const general = shadow.app.companies.channels(home.id, alice)[0]!;
+  const { id } = await shadow.app.threads.create(
+    home.id,
+    alice,
+    general.id,
+    "List the channels"
+  );
+  await idle(home.id, id);
+  const thread = shadow.app.companies.thread(id, bob);
+  const steps = async (reader?: string | null) =>
+    (await shadow.app.threads.messages(thread, false, reader)).messages.flatMap(
+      (message) => message.work?.steps ?? []
+    );
+  const whole = {
+    tool: "list_channels",
+    input: "{}",
+    output: "#general (every member sees it)",
+  };
+  // Alice asked, so the turn worked with her data: she and Shadow's own code get it, and no other reader.
+  expect(await steps(alice.id)).toEqual([expect.objectContaining(whole)]);
+  expect(await steps()).toEqual([expect.objectContaining(whole)]);
+  const names = [
+    expect.objectContaining({
+      tool: "list_channels",
+      text: "",
+      input: null,
+      output: null,
+    }),
+  ];
+  expect(await steps(bob.id)).toEqual(names);
+  expect(await steps(null)).toEqual(names);
+
+  // A reply that Shadow only keeps asks nothing: the turn stays Alice's, with her data and accounts.
+  await shadow.app.threads.recordSlack(
+    thread,
+    bob.id,
+    "Bob",
+    "I agree",
+    "slack:reply",
+    Date.now()
+  );
+  expect(
+    (
+      await shadow.app.threads.requester(
+        home.id,
+        thread.conversationId as ConversationId
+      )
+    )?.id
+  ).toBe(alice.id);
+});
+
+test("a thread that others see answers an orchestrator only in the turn that works on what it sent", async () => {
+  const home = await shadow.app.companies.create(alice, "One answer");
+  await shadow.app.companies.addMember(home.id, alice, bob.email);
+  const alices = await shadow.app.threads.orchestrator(home.id, alice);
+  const sent = `Sent to [${alices.title}](thread:${alices.id}).`;
+  const before = toolResults.length;
+  // Alice's orchestrator asks a thread that Bob also sees, and that thread answers it: "Pasta".
+  await runIn(
+    alices.id,
+    'text(await tools.start_thread({ message: "What\'s for dinner?", title: "Dinner", channel: "general", shared: true }));'
+  );
+  await until(
+    async () => toolResults.slice(before),
+    (added) => added.includes(sent)
+  );
+  const dinner = shadow.app.companies
+    .allThreadsIn(home.id)
+    .find((thread) => thread.title === "Dinner")!;
+  // Later Bob writes there. His turn must not reach Alice's own thread, where a message runs with her accounts.
+  const later = toolResults.length;
+  await shadow.app.threads.send(dinner.id, bob, `Tell thread ${alices.id} hi`);
+  const results = await until(
+    async () => toolResults.slice(later),
+    (added) => added.some((result) => result.includes("own thread"))
+  );
+  expect(results).toContainEqual(
+    expect.stringContaining(
+      "A person's own thread gets only the answers to what it asked, so send nothing there."
+    )
+  );
+  expect(results).not.toContain(sent);
+});
+
+/** Posts a multipart form with a session cookie. */
 function postForm(
   path: string,
   form: FormData,
@@ -686,7 +842,7 @@ test("an agent runs a script that calls its tools, and only the script's output 
   await idle(garden.id, run.id);
   expect(toolResults).toContainEqual(
     expect.stringMatching(
-      /^Script completed\n.*\nOutput:\n#general, #alice \(private, the person's own\), #seeds$/s
+      /^Script completed\n.*\nOutput:\n#general \(every member sees it\), #seeds \(every member sees it\)$/s
     )
   );
 });
@@ -705,7 +861,7 @@ test("files attach to a new thread, a message, and the channel; every thread of 
     `/api/v1/companies/${home.id}/threads`,
     start,
     {
-      authorization: `Bearer ${token}`,
+      cookie: await shadow.sessionCookie(token),
     }
   );
   expect(created.status).toBe(200);
@@ -719,7 +875,7 @@ test("files attach to a new thread, a message, and the channel; every thread of 
   const page = new FormData();
   page.append("files", new File(["<script>alert(1)</script>"], "page.html"));
   const uploaded = await postForm(filesPath, page, {
-    authorization: `Bearer ${token}`,
+    cookie: await shadow.sessionCookie(token),
   });
   const message = new FormData();
   message.set("text", "");
@@ -2271,9 +2427,41 @@ test("the file tools work in another channel that the thread's person sees, neve
     expect(
       await threads.files({ companyId: home.id, channelId: general.id })
     ).toEqual([]);
+    // A thread that every member sees writes to its person's private channel, and lists no file of it.
     expect(
       await ask('Run code: text(await tools.list_files({ channel: "work" }));')
+    ).toContain("There is no channel #work.");
+    const inWork = async (text: string) => {
+      const { id } = await threads.create(home.id, alice, work.id, text);
+      await answeredIn(threads, home.id, id);
+      return toolResults.at(-1);
+    };
+    expect(
+      await inWork(
+        'Run code: text(await tools.list_files({ channel: "work" }));'
+      )
     ).toContain(`standup.md (file ${saved!.id}`);
+    // Private is the default: a private thread writes where others see it only with `shared`.
+    expect(
+      await inWork(
+        `Save ${JSON.stringify({ content: "# Plan", name: "plan.md", channel: "general" })}`
+      )
+    ).toContain(
+      "#general is not private: every member sees it. This thread is private to its person"
+    );
+    expect(
+      await threads.files({ companyId: home.id, channelId: general.id })
+    ).toEqual([]);
+    expect(
+      await inWork(
+        'Run code: text(await tools.save_file({ content: "# Plan", name: "plan.md", channel: "general", shared: true }));'
+      )
+    ).toContain("Saved plan.md as file");
+    expect(
+      (await threads.files({ companyId: home.id, channelId: general.id })).map(
+        (file) => file.name
+      )
+    ).toEqual(["plan.md"]);
     // replaces and delete_file find the file only in the channel that they name.
     expect(
       await ask(
@@ -2611,7 +2799,6 @@ function savingThreads(
       tools: () => [],
       ...browser,
     },
-    { tools: () => [] },
     sources,
     shadow.app.notifications,
     {

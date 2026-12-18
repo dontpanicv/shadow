@@ -87,7 +87,7 @@ test("ask gives the orchestrator's answer", async () => {
   expect(await text("read_thread", {})).toContain("What is on today?");
 });
 
-test("an admin sets the company's repositories, and the skill names them without a sign-in", async () => {
+test("an admin sets the company's repositories, which only an agent that signed in gets", async () => {
   const user = await me();
   const companyId = shadow.app.companies.list(user)[0]!.id;
   const path = `/api/v1/companies/${companyId}/repositories`;
@@ -112,39 +112,37 @@ test("an admin sets the company's repositories, and the skill names them without
   expect(response.headers.get("content-type")).toStartWith("text/markdown");
   const skill = await response.text();
   expect(skill).toStartWith("---\nname: shadow-notes\n");
-  expect(skill).toContain("whose remote is under github.com/acme");
+  expect(skill).not.toContain("github.com/acme");
+  const signedIn = await connect(await accessToken(alice));
+  expect(signedIn.getInstructions()).toContain(
+    "git repositories under github.com/acme."
+  );
+  await signedIn.close();
 });
 
-test("note files a note in the channel of its topic", async () => {
-  const user = await me();
-  const general = shadow.app.companies
-    .channels(shadow.app.companies.list(user)[0]!.id, user)
-    .find((channel) => channel.name === "general")!;
-  shadow.faux.setResponses([
-    fauxAssistantMessage(JSON.stringify({ channel: general.id })),
-  ]);
+test("note files a note in the person's own channel, or in the channel that the agent names", async () => {
   const saved = await text("note", {
     title: "Use Postgres 16 for v2",
     text: "The v2 migration needs logical replication.",
     kind: "decision",
     repository: "github.com/acme/app on v2",
   });
+  // Private is the default: no model chooses a channel that others see.
   expect(saved).toMatch(
-    /^Saved the note as note-\d{4}-\d{2}-\d{2}-use-postgres-16-for-v2\.md \(file \S+\) in #general\.$/
+    /^Saved the note as note-\d{4}-\d{2}-\d{2}-use-postgres-16-for-v2\.md \(file \S+\) in #alice\.$/
   );
   const fileId = /file (\S+)\)/.exec(saved)![1]!;
   const note = await text("read_file", { file_id: fileId });
   expect(note).toStartWith("# Use Postgres 16 for v2\n\ndecision · Alice · ");
   expect(note).toContain("github.com/acme/app on v2");
-  // Without a channel that fits, the note stays in the person's own channel.
-  shadow.faux.setResponses([fauxAssistantMessage('{"channel": null}')]);
   expect(
     await text("note", {
       title: "Flaky test",
       text: "It fails.",
       kind: "problem",
+      channel: "general",
     })
-  ).not.toContain("in #general.");
+  ).toContain("in #general.");
 });
 
 async function me(): Promise<User> {
@@ -189,6 +187,8 @@ async function accessToken(session: string): Promise<string> {
   );
   const consent = new URL(authorized.headers.get("location")!, "http://x");
   expect(consent.pathname).toBe("/consent");
+  // The consent page shows the host of this address, which the signed query carries.
+  expect(consent.searchParams.get("redirect_uri")).toBe(REDIRECT);
   const allowed = (await (
     await shadow.call("/api/auth/oauth2/consent", {
       headers: { cookie },

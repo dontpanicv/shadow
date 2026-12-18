@@ -151,10 +151,12 @@ function saver() {
 }
 
 test("Gmail's REST tools send a draft after the person allows who gets it, and save an attachment", async () => {
+  let raw = "the mail with its text";
   const { calls, tool } = restTools((method, url) => {
     if (url.pathname.endsWith("/drafts/draft-1")) {
       return Response.json({
         message: {
+          raw,
           payload: {
             headers: [
               { name: "To", value: "ada@example.com" },
@@ -194,6 +196,17 @@ test("Gmail's REST tools send a draft after the person allows who gets it, and s
   expect(await send.approval!({ draftId: "draft-1" }, "token", undefined)).toBe(
     "Send the mail “Offer” to ada@example.com (cc bob@example.com)"
   );
+  // The version is of the whole mail, so a draft whose text changed after the person allowed it is not sent.
+  const version = await send.version!(
+    { draftId: "draft-1" },
+    "token",
+    undefined
+  );
+  expect(calls.at(-1)?.path).toEndWith("/drafts/draft-1?format=raw");
+  raw = "the mail with another text";
+  expect(
+    await send.version!({ draftId: "draft-1" }, "token", undefined)
+  ).not.toBe(version);
   expect(
     await send.execute({ draftId: "draft-1" }, "token", undefined)
   ).toEqual({ id: "sent-1", threadId: "thread-1" });

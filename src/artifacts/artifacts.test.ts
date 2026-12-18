@@ -134,9 +134,11 @@ test("an agent makes an artifact in its thread, changes it, and reads and writes
       replace: "",
     })
   ).toContain("occurs");
+  // An agent never makes an artifact public: only a person does, in its panel.
   expect(
     await useTool("artifacts_update", { id: artifact.id, visibility: "public" })
-  ).toContain("anyone with the link");
+  ).toContain("members only");
+  shadow.app.artifacts.setVisibility(artifact.id, alice, "public");
 
   expect(
     await useTool("artifacts_set_data", {
@@ -490,9 +492,22 @@ test("the orchestrator's artifacts belong to its person's own channel, and an ag
   ).not.toContain(chores!.id);
   expect(toolResults.at(-1)).toContain("Made the artifact.");
 
+  // Private is the default: the person's own thread names a channel that others see only with `shared`.
+  expect(
+    await useTool(
+      "artifacts_create",
+      { title: "Packing list", html: "<p>Tent</p>", channel: "#trips" },
+      orchestrator.id
+    )
+  ).toContain("#trips is not private: every member sees it.");
   const named = await useTool(
     "artifacts_create",
-    { title: "Packing list", html: "<p>Tent</p>", channel: "#trips" },
+    {
+      title: "Packing list",
+      html: "<p>Tent</p>",
+      channel: "#trips",
+      shared: true,
+    },
     orchestrator.id
   );
   expect(named).toContain("Made the artifact.");

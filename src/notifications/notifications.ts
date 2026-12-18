@@ -23,6 +23,11 @@ export type NotificationInput = Pick<
   readonly userId: string;
   /** A durable producer's id, so a retry creates no second notification. */
   readonly id?: string;
+  /**
+   * A delivery outside Shadow, such as the Slack DM, has all of the text also when the thread belongs to one person, as
+   * the Morning brief does. Without it, such a delivery has only the title and the link.
+   */
+  readonly deliverWhole?: boolean;
 };
 
 export interface Inbox {
@@ -51,7 +56,8 @@ export class Notifications {
   private readonly deliveries: ((
     notification: Notification,
     userId: string,
-    markdown: string
+    markdown: string,
+    whole: boolean
   ) => void)[] = [];
 
   constructor(
@@ -105,7 +111,12 @@ export class Notifications {
       );
     if (!seen) {
       for (const deliver of this.deliveries) {
-        deliver(notification, input.userId, input.text);
+        deliver(
+          notification,
+          input.userId,
+          input.text,
+          input.deliverWhole === true
+        );
       }
     }
     return notification;
@@ -113,13 +124,14 @@ export class Notifications {
 
   /**
    * Also delivers each notification that its person has not seen, such as in a Slack DM, with all of its Markdown, which
-   * the inbox keeps only the start of.
+   * the inbox keeps only the start of, and whether its producer wants all of it sent (`deliverWhole`).
    */
   onDelivery(
     deliver: (
       notification: Notification,
       userId: string,
-      markdown: string
+      markdown: string,
+      whole: boolean
     ) => void
   ): void {
     this.deliveries.push(deliver);

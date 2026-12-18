@@ -1,9 +1,9 @@
 import {
-  type Handler,
   json,
   onShareHost,
   type Route,
   type RouteInput,
+  withAuth,
 } from "../app/http.ts";
 import { html, readText, redirect, rejectCrossOrigin } from "../app/web.ts";
 import { currentUser } from "../platform/auth.ts";
@@ -16,10 +16,11 @@ const VISITOR_COOKIE = "shadow-visitor";
 const MAX_CALL = 200_000;
 /**
  * The artifact's HTML runs in a sandbox without `allow-same-origin`, so it never runs as this site: it cannot read
- * Shadow's cookies or call Shadow. The wrapper page's frame asks for the same sandbox.
+ * Shadow's cookies or call Shadow. It has no `allow-popups`, so the page cannot send its data out in the address of a
+ * new window. The wrapper page's frame asks for the same sandbox.
  */
 const SANDBOX =
-  "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads";
+  "sandbox allow-scripts allow-forms allow-modals allow-downloads";
 /** A client that misses this many artifact links in a window waits, so that it cannot try names one by one. */
 const MAX_MISSES = 20;
 const MISS_WINDOW = 10 * 60_000;
@@ -28,7 +29,7 @@ const MAX_CLIENTS = 10_000;
 const misses = new Map<string, { count: number; until: number }>();
 
 /** The page of an artifact link: the artifact in a sandboxed frame. */
-const linkPage: Handler = async (input) => {
+const linkPage = withAuth("optional", async (input) => {
   try {
     const { viewer, artifact } = await openFor(input);
     const response = html(artifactPage(artifact));
@@ -41,10 +42,10 @@ const linkPage: Handler = async (input) => {
       onShareHost(input) ? null : `/login?next=/a/${input.params.artifact}`
     );
   }
-};
+});
 
 /** The artifact's HTML with its runtime, which runs without Shadow's origin. */
-const linkContent: Handler = async (input) => {
+const linkContent = withAuth("optional", async (input) => {
   try {
     const { artifact } = await openFor(input);
     return new Response(input.app.artifacts.content(artifact.id), {
@@ -58,10 +59,10 @@ const linkContent: Handler = async (input) => {
   } catch (error) {
     return pageError(error, null);
   }
-};
+});
 
 /** A call of the artifact's `shadow` runtime, from the link's page on the same host. */
-const linkCall: Handler = async (input) => {
+const linkCall = withAuth("optional", async (input) => {
   if (onShareHost(input)) {
     const origin = input.request.headers.get("origin");
     if (origin && origin !== input.app.config.shareUrl) {
@@ -75,7 +76,7 @@ const linkCall: Handler = async (input) => {
   return json({
     result: input.app.artifacts.call(artifact.id, viewer, op, args),
   });
-};
+});
 
 const SHARE = { share: true } as const;
 

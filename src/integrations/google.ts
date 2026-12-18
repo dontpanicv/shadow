@@ -35,6 +35,36 @@ export function googleConnectors(
       // `gmail.modify` lets the label, trash, and spam tools work.
       scopes: ["gmail.readonly", "gmail.compose", "gmail.modify"],
       tools: gmailTools(fetch),
+      // Mail goes out only through `google_send_draft`, which the person allows: not the server's `send_message`,
+      // `reply`, and `forward`, and not `create_filter`, which can forward mail.
+      shown: [
+        "search_threads",
+        "get_thread",
+        "get_message",
+        "list_drafts",
+        "get_draft",
+        "create_draft",
+        "update_draft",
+        "list_labels",
+        "create_label",
+        "update_label",
+        "label_message",
+        "label_thread",
+        "unlabel_message",
+        "unlabel_thread",
+        "update_message_labels",
+        "apply_sensitive_message_label",
+        "apply_sensitive_thread_label",
+        "trash_message",
+        "trash_thread",
+        "untrash_message",
+        "untrash_thread",
+        "mark_message_spam",
+        "mark_thread_spam",
+        "unmark_message_spam",
+        "unmark_thread_spam",
+        "list_filters",
+      ],
     },
     {
       id: "google_drive",
@@ -43,6 +73,24 @@ export function googleConnectors(
       // `drive` lets Shadow's tools change files that the person did not make with Shadow.
       scopes: ["drive.readonly", "drive.file", "drive"],
       tools: driveTools(fetch),
+      // A file is shared only through `google_drive_share`, which the person allows: not the server's `share_file`,
+      // and not its tools that write to other people, `request_access` and the comment tools.
+      shown: [
+        "search_files",
+        "list_recent_files",
+        "get_file_metadata",
+        "get_file_permissions",
+        "read_file_content",
+        "download_file_content",
+        "list_file_revisions",
+        "list_shared_drives",
+        "get_shared_drive_metadata",
+        "create_file",
+        "copy_file",
+        "update_file",
+        "upload_file_revision",
+        "trash_file",
+      ],
     },
     {
       id: "google_docs",
@@ -54,6 +102,7 @@ export function googleConnectors(
         "documents.readonly",
         "documents",
       ],
+      shown: ["read_doc", "update_doc"],
     },
     {
       id: "google_sheets",
@@ -64,6 +113,17 @@ export function googleConnectors(
         "drive.file",
         "spreadsheets.readonly",
         "spreadsheets",
+      ],
+      shown: [
+        "get_spreadsheet",
+        "get_values",
+        "append_values",
+        "update_values",
+        "batch_clear_values",
+        "update_formulas",
+        "update_spreadsheet",
+        "insert_dimension",
+        "copy_sheet_to_another_spreadsheet",
       ],
     },
     {
@@ -76,6 +136,12 @@ export function googleConnectors(
         "presentations.readonly",
         "presentations",
       ],
+      shown: [
+        "read_presentation",
+        "read_slide_page",
+        "read_slide_page_thumbnail",
+        "update_presentation",
+      ],
     },
     {
       id: "google_calendar",
@@ -85,6 +151,17 @@ export function googleConnectors(
         "calendar.calendarlist.readonly",
         "calendar.events.freebusy",
         "calendar.events",
+      ],
+      shown: [
+        "list_calendars",
+        "list_events",
+        "search_events",
+        "get_event",
+        "suggest_time",
+        "create_event",
+        "update_event",
+        "delete_event",
+        "respond_to_event",
       ],
     },
   ] as const;
@@ -96,6 +173,7 @@ export function googleConnectors(
       secretLabel: null,
       tools: "tools" in service ? service.tools : [],
       mcp: [`https://${service.server}.googleapis.com/mcp/v1`],
+      shownTools: service.shown,
       oauth: AUTH,
       registered: true,
       clientKey: "google",
@@ -161,6 +239,18 @@ function gmailTools(fetch: typeof globalThis.fetch): ConnectorTool[] {
           })
           .join(", ");
         return `Send the mail “${header("subject") ?? ""}” to ${header("to") ?? "nobody"}${copies ? ` (${copies})` : ""}`;
+      },
+      // The whole mail as Gmail keeps it, also its text and attachments, which the approval does not show.
+      version: async ({ draftId }, token, signal) => {
+        const draft = await googleJson<{ message: { raw: string } }>(
+          fetch,
+          token,
+          `${GMAIL}/drafts/${encodeURIComponent(draftId)}?format=raw`,
+          { signal }
+        );
+        return new Bun.CryptoHasher("sha256")
+          .update(draft.message.raw)
+          .digest("hex");
       },
       execute: ({ draftId }, token, signal) =>
         googleJson(fetch, token, `${GMAIL}/drafts/send`, {
@@ -463,6 +553,11 @@ function googleTool<Parameters extends TSchema>(tool: {
     token: string,
     signal: AbortSignal | undefined
   ) => Promise<string>;
+  version?: (
+    args: Static<Parameters>,
+    token: string,
+    signal: AbortSignal | undefined
+  ) => Promise<string>;
   execute: (
     args: Static<Parameters>,
     token: string,
@@ -479,6 +574,9 @@ function googleTool<Parameters extends TSchema>(tool: {
     execute: tool.execute as ConnectorTool["execute"],
     ...(tool.approval
       ? { approval: tool.approval as NonNullable<ConnectorTool["approval"]> }
+      : {}),
+    ...(tool.version
+      ? { version: tool.version as NonNullable<ConnectorTool["version"]> }
       : {}),
   };
 }

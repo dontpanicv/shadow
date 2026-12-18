@@ -16,7 +16,7 @@ import { searchApiRoutes } from "../search/api.ts";
 import { slackApiRoutes } from "../slack/api.ts";
 import { threadApiRoutes } from "../threads/api.ts";
 import { api } from "./api.ts";
-import type { Route } from "./http.ts";
+import { type Route, withAuth } from "./http.ts";
 import { appFile, appPage, asset } from "./web.ts";
 
 /** The paths the web app routes in the browser; each one loads the app's page. */
@@ -34,9 +34,9 @@ const APP_PATHS = [
  * itself, and the artifact links.
  */
 export const allRoutes: readonly Route[] = [
-  ["GET", "/assets/*", async ({ request }) => asset(request)],
-  ["GET", "/app/*", async ({ request }) => appFile(request)],
-  ...APP_PATHS.map((path): Route => ["GET", path, appPage]),
+  ["GET", "/assets/*", withAuth("none", async ({ request }) => asset(request))],
+  ["GET", "/app/*", withAuth("none", async ({ request }) => appFile(request))],
+  ...APP_PATHS.map((path): Route => ["GET", path, withAuth("none", appPage)]),
   ...accountApiRoutes,
   ...companyApiRoutes,
   ...llmApiRoutes,

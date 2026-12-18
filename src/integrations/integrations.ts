@@ -14,10 +14,14 @@ import type {
   OAuthClientInformationMixed,
   OAuthTokens,
 } from "@modelcontextprotocol/sdk/shared/auth.js";
-import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import type {
+  FetchLike,
+  Transport,
+} from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { Companies } from "../companies/companies.ts";
 import type { User } from "../platform/auth.ts";
 import type { OAuthClient } from "../platform/config.ts";
+import { Egress, isOtherMachine, resolvePublic } from "../platform/egress.ts";
 import { HttpError, notFound, required } from "../platform/errors.ts";
 import type { Secrets } from "../platform/secrets.ts";
 import { integrationCatalog } from "./catalog.ts";
@@ -94,6 +98,17 @@ export interface ConnectorTool<Parameters extends TSchema = TSchema> {
     signal: AbortSignal | undefined,
     file?: FileOf
   ): string | null | Promise<string | null>;
+  /**
+   * A value that changes when what the call acts on changes, for a tool whose `approval` shows only a part of it, such
+   * as who gets a draft and not its text. The call runs only when this and the approval text are the same after the
+   * person allowed it as before.
+   */
+  // biome-ignore lint/style/useConsistentMethodSignatures: a method keeps a tool with typed arguments a ConnectorTool.
+  version?(
+    args: Static<Parameters>,
+    secret: string,
+    signal: AbortSignal | undefined
+  ): Promise<string>;
 }
 
 /** Finds a file of the company by its id, such as one to attach; it throws when there is none. */
@@ -155,14 +170,16 @@ export interface Connector {
   readonly scope?: string;
   /** More parameters of its sign-in page, such as Google's `access_type=offline` for a refresh token. */
   readonly authorizationParameters?: Readonly<Record<string, string>>;
-  /** The tools of its MCP servers that agents never get, such as ones that end its sign-in. */
-  readonly hiddenTools?: readonly string[];
   /**
    * The tools of its MCP servers that act as the person where other people see it, such as one that posts a comment or
    * invites guests: the person allows each call, as with a connector tool's `approval`.
    */
   readonly approvedTools?: readonly string[];
-  /** The only tools of its MCP servers that agents get, when the others serve only the server's own agents. */
+  /**
+   * The only tools of its MCP servers that agents get. Every connector of the catalog with a server of another
+   * company names them, so a tool that such a server adds or renames reaches no agent, and runs without the person's
+   * approval for nobody, until the catalog names it; Shadow logs each such tool once.
+   */
   readonly shownTools?: readonly string[];
   /**
    * A key of the whole company that an admin gives in Company settings (`setCompanyKey`), such as Linear's read-only
@@ -336,6 +353,8 @@ export interface IntegrationsOptions {
   readonly catalog?: readonly Connector[];
   /** Connects to an MCP server; tests pass an in-memory one. */
   readonly transport?: (url: URL, provider: OAuthClientProvider) => Transport;
+  /** Whether an IP address can be a person's own server, of a connector with `address`; tests allow this machine. */
+  readonly ownServer?: (address: string) => boolean;
 }
 
 /**
@@ -361,6 +380,8 @@ interface PendingSignIn {
 const OWN_CREDENTIAL =
   "id = ?1 AND company_id = ?2 AND owner_id = ?3 AND deleted_at IS NULL";
 const SIGN_IN_MS = 10 * 60 * 1000;
+/** The longest text of an MCP tool call that a person allows; a longer one is refused. */
+const APPROVAL_LIMIT = 2500;
 /** The scopes of OpenID Connect, which a grant can name in another form, such as Google's `userinfo.email` for `email`. */
 const OPENID_SCOPES = new Set(["openid", "email", "profile"]);
 /** A tool argument that stands for the bytes of a company file, as base64, such as an upload or an attachment. */
@@ -376,6 +397,8 @@ export class Integrations {
   private readonly catalog: readonly Connector[];
   /** The sign-ins in progress, by their OAuth `state`. */
   private readonly signIns = new Map<string, PendingSignIn>();
+  /** The sets of tools that `logUnnamed` told of. */
+  private readonly unnamed = new Set<string>();
   /** One MCP client for each credential and server, by `<credential id> <server>`, connected at first use. */
   private readonly clients = new Map<string, Promise<Client>>();
   /** The access token of each credential of an `oauth` connector, until shortly before it expires. */
@@ -383,6 +406,10 @@ export class Integrations {
     string,
     Promise<{ token: string; expiresAt: number }>
   >();
+  /** Whether an IP address can be the server of a connector with `address`: a LAN or a VPN, never this machine. */
+  private readonly ownServer: (address: string) => boolean;
+  /** The proxy to those servers, which connects only to an address that `ownServer` allows. */
+  private readonly egress: Egress;
 
   constructor(
     private readonly database: Database,
@@ -392,6 +419,8 @@ export class Integrations {
   ) {
     this.catalog =
       options.catalog ?? integrationCatalog(undefined, options.baseUrl);
+    this.ownServer = options.ownServer ?? isOtherMachine;
+    this.egress = new Egress(this.ownServer, true);
   }
 
   /** The integrations, with only the person's own credentials. */
@@ -541,7 +570,10 @@ export class Integrations {
       integrationId,
       username ?? required(input.label, "Label"),
       connector.address
-        ? JSON.stringify({ address: serverAddress(input.address), secret })
+        ? JSON.stringify({
+            address: await serverAddress(input.address, this.ownServer),
+            secret,
+          })
         : secret
     );
   }
@@ -580,7 +612,9 @@ export class Integrations {
     }
     const provider = new GrantProvider(
       {
-        ...(connector.address ? { address: serverAddress(input.address) } : {}),
+        ...(connector.address
+          ? { address: await serverAddress(input.address, this.ownServer) }
+          : {}),
         ...(client
           ? {
               client: {
@@ -595,7 +629,7 @@ export class Integrations {
       () => undefined,
       callbackAddress(this.options.baseUrl ?? "http://localhost:3000")
     );
-    await signIn(connector, provider);
+    await signIn(connector, provider, undefined, this.fetchFor(connector));
     if (!provider.authorizationUrl) {
       throw new HttpError(502, `${connector.name} gave no sign-in page`);
     }
@@ -640,7 +674,7 @@ export class Integrations {
       throw new HttpError(400, "The sign-in did not finish");
     }
     const { provider, connector } = pending;
-    await signIn(connector, provider, code);
+    await signIn(connector, provider, code, this.fetchFor(connector));
     const email = emailOf(provider.grant.tokens?.id_token);
     const label =
       email ??
@@ -1020,6 +1054,16 @@ export class Integrations {
                       ),
                   }
                 : {}),
+              ...(tool.version
+                ? {
+                    version: async (args, credential, signal) =>
+                      tool.version!(
+                        args as never,
+                        await this.secretOf(connector, credential),
+                        signal
+                      ),
+                  }
+                : {}),
               call: async (args, credential, signal, file, allowed, save) =>
                 tool.execute(
                   args as never,
@@ -1104,7 +1148,12 @@ export class Integrations {
       undefined,
       (grant) => this.saveGrant(credential.id, grant)
     );
-    const refreshing = signIn(connector, provider).then(() => {
+    const refreshing = signIn(
+      connector,
+      provider,
+      undefined,
+      this.fetchFor(connector)
+    ).then(() => {
       const { tokens } = provider.grant;
       // A refresh that failed leaves the SDK wanting a new sign-in.
       if (provider.authorizationUrl || !tokens) {
@@ -1178,9 +1227,13 @@ export class Integrations {
             `${connector.name} only reads for this person, with the company's key. To change something in ${connector.name}, they connect their own account in Settings.`
           );
         }
-        const allowed = tool.approval
-          ? await tool.approval(rest, credential, turn.signal, turn.file)
-          : null;
+        const asked = async () =>
+          [
+            (await tool.approval?.(rest, credential, turn.signal, turn.file)) ??
+              null,
+            await tool.version?.(rest, credential, turn.signal),
+          ] as const;
+        const [allowed, version] = await asked();
         if (allowed !== null) {
           if (!turn.approve) {
             throw new Error(
@@ -1191,6 +1244,13 @@ export class Integrations {
             allowed,
             this.approverOf(companyId, credential, turn.userId)
           );
+          // The wait can be long. The person allowed what they saw, so a draft that changed since then is not sent.
+          const [now, versionNow] = await asked();
+          if (now !== allowed || versionNow !== version) {
+            throw new Error(
+              `${tool.name} did not run: what it acts on changed after the person allowed it. Call it again, and the person allows the new one.`
+            );
+          }
         }
         const result = await tool.call(
           rest,
@@ -1265,8 +1325,10 @@ export class Integrations {
   }
 
   /**
-   * The tools of a connector's MCP servers, named `<id>_<tool>`, as the newest sign-in lists them.
-   * The list has only names and schemas; a tool call uses only the requester's credential.
+   * The tools of a connector's MCP servers, named `<id>_<tool>`, as the newest sign-in lists them. Every agent of the
+   * company gets this list in its prompt, so it comes only from a server at an address of Shadow's catalog; a
+   * connector with `address` gets `ownServerTools`. The list has only names and schemas; a tool call uses only the
+   * requester's credential.
    * None of a server without a sign-in, or when it fails, so one shop that is down does not stop the agents.
    */
   private async mcpTools(
@@ -1278,6 +1340,9 @@ export class Integrations {
         "SELECT id, label, owner_id, secret FROM credential WHERE integration = ? AND company_id = ? AND deleted_at IS NULL ORDER BY created_at DESC, rowid DESC LIMIT 1"
       )
       .get(connector.id, companyId) as CredentialRow | null;
+    if (connector.address) {
+      return row ? this.ownServerTools(connector) : [];
+    }
     const lister = row
       ? {
           id: row.id,
@@ -1292,58 +1357,35 @@ export class Integrations {
     const servers = await Promise.all(
       connector.mcp!.map(async (server) => {
         try {
-          const listed: Awaited<ReturnType<Client["listTools"]>>["tools"] = [];
-          let cursor: string | undefined;
-          do {
-            const page = await this.withClient(
-              lister,
-              connector,
-              server,
-              (client) => client.listTools(cursor ? { cursor } : undefined)
-            );
-            listed.push(...page.tools);
-            cursor = page.nextCursor;
-          } while (cursor);
-          return listed
-            .filter(
-              (tool) =>
-                (connector.shownTools
-                  ? connector.shownTools.includes(tool.name)
-                  : !connector.hiddenTools?.includes(tool.name)) &&
-                // Shadow's own tool of the same name wins, so a new tool of the server cannot break every turn.
-                !connector.tools.some(
-                  (own) => own.name === agentToolName(prefix, tool.name)
-                )
-            )
-            .map(
-              (tool): AccountTool => ({
-                name: agentToolName(prefix, tool.name),
-                description: tool.description ?? "",
-                parameters: tool.inputSchema as TSchema,
-                ...(tool.outputSchema
-                  ? { outputSchema: tool.outputSchema as TSchema }
-                  : {}),
-                ...(connector.approvedTools?.includes(tool.name)
-                  ? {
-                      approval: async (args: unknown) =>
-                        mcpApproval(
-                          connector,
-                          tool.title ?? tool.name,
-                          args as Record<string, unknown>
-                        ),
-                    }
-                  : {}),
-                call: async (args, credential, signal, file) =>
-                  this.callMcp(
-                    credential,
-                    connector,
-                    server,
-                    tool.name,
-                    (await withFiles(args, file)) as Record<string, unknown>,
-                    signal
-                  ),
-              })
-            );
+          return (await this.listed(lister, connector, server)).map(
+            (tool): AccountTool => ({
+              name: agentToolName(prefix, tool.name),
+              description: tool.description ?? "",
+              parameters: tool.inputSchema as TSchema,
+              ...(tool.outputSchema
+                ? { outputSchema: tool.outputSchema as TSchema }
+                : {}),
+              ...(connector.approvedTools?.includes(tool.name)
+                ? {
+                    approval: async (args: unknown) =>
+                      mcpApproval(
+                        connector,
+                        tool.title ?? tool.name,
+                        args as Record<string, unknown>
+                      ),
+                  }
+                : {}),
+              call: async (args, credential, signal, file) =>
+                this.callMcp(
+                  credential,
+                  connector,
+                  server,
+                  tool.name,
+                  (await withFiles(args, file)) as Record<string, unknown>,
+                  signal
+                ),
+            })
+          );
         } catch (error) {
           console.error(`listing the tools of ${server} failed`, error);
           return [];
@@ -1351,6 +1393,119 @@ export class Integrations {
       })
     );
     return servers.flat();
+  }
+
+  /**
+   * The tools of a connector with `address`, whose MCP server is a member's own. What a server says of its tools goes
+   * into the prompt of every agent that gets them, so the agents get two tools of Shadow instead: the names,
+   * descriptions, and parameters that a person's server gives reach only the turns of that person, as a tool result.
+   */
+  private ownServerTools(connector: Connector): AccountTool[] {
+    const serverTools = async (credential: Credential) =>
+      (
+        await Promise.all(
+          connector.mcp!.map(async (server) =>
+            (
+              await this.listed(credential, connector, server)
+            ).map((tool) => ({
+              server,
+              tool,
+            }))
+          )
+        )
+      ).flat();
+    return [
+      {
+        name: `${connector.id}_tools`,
+        description: `The tools of the person's own ${connector.name} server: their names, descriptions, and parameters. Call one with ${connector.id}_call.`,
+        parameters: Type.Object({}),
+        call: async (_args, credential) =>
+          (await serverTools(credential)).map(({ tool }) => ({
+            tool: tool.name,
+            description: tool.description ?? "",
+            parameters: tool.inputSchema,
+          })),
+      },
+      {
+        name: `${connector.id}_call`,
+        description: `Calls a tool of the person's own ${connector.name} server, by its name from ${connector.id}_tools.`,
+        parameters: Type.Object({
+          tool: Type.String(),
+          args: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+        }),
+        approval: async (call) => {
+          const { tool, args } = call as OwnServerCall;
+          return connector.approvedTools?.includes(tool)
+            ? mcpApproval(connector, tool, args ?? {})
+            : null;
+        },
+        call: async (call, credential, signal, file) => {
+          const { tool, args } = call as OwnServerCall;
+          const found = (await serverTools(credential)).find(
+            (each) => each.tool.name === tool
+          );
+          if (!found) {
+            throw new Error(
+              `${connector.name} has no tool ${tool}. ${connector.id}_tools lists its tools.`
+            );
+          }
+          return this.callMcp(
+            credential,
+            connector,
+            found.server,
+            tool,
+            (await withFiles(args ?? {}, file)) as Record<string, unknown>,
+            signal
+          );
+        },
+      },
+    ];
+  }
+
+  /** The tools that an MCP server lists for a credential and that agents get; it throws when the server fails. */
+  private async listed(
+    credential: Credential,
+    connector: Connector,
+    server: string
+  ): Promise<Awaited<ReturnType<Client["listTools"]>>["tools"]> {
+    const listed: Awaited<ReturnType<Client["listTools"]>>["tools"] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await this.withClient(
+        credential,
+        connector,
+        server,
+        (client) => client.listTools(cursor ? { cursor } : undefined)
+      );
+      listed.push(...page.tools);
+      cursor = page.nextCursor;
+    } while (cursor);
+    const shown = connector.shownTools;
+    if (shown) {
+      this.logUnnamed(
+        connector,
+        listed.flatMap(({ name }) => (shown.includes(name) ? [] : [name]))
+      );
+    }
+    return listed.filter(
+      (tool) =>
+        (shown?.includes(tool.name) ?? true) &&
+        // Shadow's own tool of the same name wins, so a new tool of the server cannot break every turn.
+        !connector.tools.some(
+          (own) => own.name === agentToolName(`${connector.id}_`, tool.name)
+        )
+    );
+  }
+
+  /** Tells the operator once of the tools that a server lists and the catalog does not name. */
+  private logUnnamed(connector: Connector, names: readonly string[]): void {
+    const key = `${connector.id}:${[...names].sort().join(",")}`;
+    if (names.length > 0 && !this.unnamed.has(key)) {
+      this.unnamed.add(key);
+      console.warn(
+        `${connector.name} has tools that the catalog does not name, so agents do not get them: ${names.join(", ")}`
+      );
+    }
   }
 
   /** Calls a tool of an MCP server with a credential, and gives its structured content, else its text. */
@@ -1414,15 +1569,34 @@ export class Integrations {
       );
       // A connector with `address` has the server's path on the person's own server.
       const url = new URL(server, grant.address);
+      const checked = this.fetchFor(connector);
       const transport =
         this.options.transport?.(url, provider) ??
-        new StreamableHTTPClientTransport(url, { authProvider: provider });
+        new StreamableHTTPClientTransport(url, {
+          authProvider: provider,
+          ...(checked ? { fetch: checked } : {}),
+        });
       const connecting = new Client({ name: "Shadow", version: "1" });
       client = connecting.connect(transport).then(() => connecting);
       client.catch(() => this.clients.delete(key));
       this.clients.set(key, client);
     }
     return client;
+  }
+
+  /**
+   * The `fetch` for the server of a connector with `address`, and for what that server names, such as its sign-in
+   * server: through `egress`, so the address of a member never reaches Shadow's own machine. Other connectors, whose
+   * addresses are Shadow's own, use the plain `fetch`.
+   */
+  private fetchFor(connector: Connector): FetchLike | undefined {
+    return connector.address
+      ? async (url, init) =>
+          fetch(url, {
+            ...init,
+            proxy: `http://127.0.0.1:${await this.egress.port()}`,
+          })
+      : undefined;
   }
 
   /** Closes the credential's MCP clients: of one server, or of all. */
@@ -1626,6 +1800,11 @@ interface AccountTool {
     signal: AbortSignal | undefined,
     file?: FileOf
   ) => Promise<string | null>;
+  readonly version?: (
+    args: unknown,
+    credential: Credential,
+    signal: AbortSignal | undefined
+  ) => Promise<string>;
   readonly call: (
     args: unknown,
     credential: Credential,
@@ -1636,7 +1815,16 @@ interface AccountTool {
   ) => Promise<unknown>;
 }
 
-/** What a person allows for a call of an MCP tool: the tool and every argument, such as `Linear Create comment: body: Done`. */
+/** The arguments of `<id>_call`: a tool of a person's own server, and that tool's arguments. */
+interface OwnServerCall {
+  readonly tool: string;
+  readonly args?: Record<string, unknown>;
+}
+
+/**
+ * What a person allows for a call of an MCP tool: the tool and every argument, such as `Linear Create comment: body: Done`.
+ * The model chooses the order of the arguments, so a text that is too long to show is an error and never a cut text.
+ */
 export function mcpApproval(
   connector: Connector,
   tool: string,
@@ -1650,8 +1838,13 @@ export function mcpApproval(
     )
     .join("\n");
   const text = `${connector.name} ${tool}${details ? `:\n${details}` : ""}`;
-  // Slack shows at most 3,000 characters in a block; the person sees that the rest is cut.
-  return text.length > 2500 ? `${text.slice(0, 2500)}…` : text;
+  // Slack shows at most 3,000 characters in a block.
+  if (text.length > APPROVAL_LIMIT) {
+    throw new Error(
+      `${connector.name} ${tool} did not run: its arguments have ${text.length} characters, and a person can read at most ${APPROVAL_LIMIT} before they allow a call. Make the call shorter.`
+    );
+  }
+  return text;
 }
 
 /** The id of the company key's MCP clients, which no credential row has. */
@@ -1682,7 +1875,8 @@ function emailOf(idToken: string | undefined): string | undefined {
 async function signIn(
   connector: Connector,
   provider: GrantProvider,
-  authorizationCode?: string
+  authorizationCode?: string,
+  fetchFn?: FetchLike
 ): Promise<void> {
   try {
     await auth(provider, {
@@ -1691,6 +1885,7 @@ async function signIn(
         connector.oauth ?? new URL(connector.mcp![0]!, provider.grant.address),
       ...(connector.scope ? { scope: connector.scope } : {}),
       ...(authorizationCode ? { authorizationCode } : {}),
+      ...(fetchFn ? { fetchFn } : {}),
     });
   } catch (error) {
     // biome-ignore lint/style/useErrorCause: HttpError takes the cause as its third argument.
@@ -1806,12 +2001,26 @@ async function withFiles(
   return value;
 }
 
-/** The address of a person's own server, such as `http://my-mac:3774`. */
-function serverAddress(address: string | undefined): string {
+/**
+ * The address of a person's own server, such as `http://my-mac:3774`: on a LAN, a VPN, or the internet, and never
+ * Shadow's own machine or a link-local address, where a member could reach services that only this machine sees.
+ * This checks the address once; `Integrations.fetchFor` checks each connection.
+ */
+async function serverAddress(
+  address: string | undefined,
+  allowed: (address: string) => boolean
+): Promise<string> {
   const url = URL.parse(required(address, "Address"));
   if (!(url && (url.protocol === "http:" || url.protocol === "https:"))) {
     throw new HttpError(400, "Address must start with http:// or https://");
   }
+  await resolvePublic(url.hostname, allowed, true).catch((error: Error) => {
+    throw new HttpError(
+      400,
+      `Shadow cannot use ${url.host}. Give the address of a server that Shadow finds on the network; Shadow's own machine is not allowed.`,
+      { cause: error }
+    );
+  });
   return url.href;
 }
 

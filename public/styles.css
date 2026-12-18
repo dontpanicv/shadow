@@ -2507,6 +2507,8 @@ button.settings-row:focus-visible {
   font-weight: var(--font-weight-medium);
   text-align: center;
   color: var(--color-text);
+  /* The host of an agent's sign-in can be long. */
+  overflow-wrap: anywhere;
 }
 
 /* Narrow screens: the sidebar slides over the panel, and the artifacts cover it. */

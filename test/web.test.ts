@@ -90,6 +90,29 @@ describe("the web app", () => {
     expect((await shadow.call("/api/v1/me")).status).toBe(401);
   });
 
+  test("the browser stores no answer of the JSON API and no file", async () => {
+    const file = await shadow.app.threads.writeFile(
+      companyId,
+      generalId,
+      alice,
+      new File(["Plan"], "plan.txt")
+    );
+    for (const [path, status] of [
+      ["/api/v1/me", 200],
+      [`/api/v1/companies/${companyId}/files/${file.id}`, 200],
+      ["/api/v1/companies/nowhere", 404],
+    ] as const) {
+      const response = await shadow.call(path, {
+        headers: { cookie: aliceCookie },
+      });
+      expect([path, response.status]).toEqual([path, status]);
+      expect([path, response.headers.get("cache-control")]).toEqual([
+        path,
+        "no-store",
+      ]);
+    }
+  });
+
   test("an artifact link runs the artifact in a sandbox, for anyone when public and for members otherwise", async () => {
     const artifact = shadow.app.artifacts.create(thread, generalId, {
       title: "Trip <dates>",
@@ -109,7 +132,7 @@ describe("the web app", () => {
       `<iframe src="${artifact.id}/content?v=${artifact.updatedAt}"`
     );
     expect(page).toContain(
-      'sandbox="allow-scripts allow-forms allow-popups allow-modals allow-downloads"'
+      'sandbox="allow-scripts allow-forms allow-modals allow-downloads"'
     );
     const visitor = cookies(opened);
     expect(visitor).toStartWith("shadow-visitor=");
@@ -120,6 +143,8 @@ describe("the web app", () => {
     const policy = content.headers.get("content-security-policy")!;
     expect(policy).toStartWith("sandbox allow-scripts");
     expect(policy).not.toContain("allow-same-origin");
+    // A new window can carry the page's data out in its address.
+    expect(policy).not.toContain("allow-popups");
     expect(policy).toContain("; img-src data: blob:;");
     expect(policy).toContain("connect-src 'none'");
     expect(page).toContain("new MessageChannel()");

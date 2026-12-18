@@ -1,6 +1,12 @@
 import { afterAll, expect, test } from "bun:test";
 import { connect } from "node:net";
-import { Egress, isLocal, isPublic, resolvePublic } from "./egress.ts";
+import {
+  Egress,
+  isLocal,
+  isOtherMachine,
+  isPublic,
+  resolvePublic,
+} from "./egress.ts";
 
 const web = Bun.serve({
   hostname: "127.0.0.1",
@@ -35,11 +41,24 @@ test("only public addresses are public, also in their IPv4-mapped form", () => {
     "::",
     "224.0.0.251",
     "64:ff9b::a00:1",
+    "64:ff9b::8.8.8.8",
+    "2002:a00:1::1",
+    "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+    "fec0::1",
+    "::ffff:0:10.0.0.1",
+    "::ffff:192.88.99.1",
+    "192.88.99.1",
     "localhost",
   ]) {
     expect([address, isPublic(address)]).toEqual([address, false]);
   }
-  for (const address of ["8.8.8.8", "2606:4700::1", "::ffff:8.8.8.8"]) {
+  for (const address of [
+    "8.8.8.8",
+    "2606:4700::1",
+    "::ffff:8.8.8.8",
+    "2001:4860:4860::8888",
+    "2003::1",
+  ]) {
     expect([address, isPublic(address)]).toEqual([address, true]);
   }
 });
@@ -62,11 +81,39 @@ test("local addresses are this machine, link-local, or none; LAN and VPN address
   }
 });
 
+test("a person's own server is on a LAN, a VPN, or the internet, and never this machine or a cloud's metadata", () => {
+  for (const address of [
+    "192.168.1.40",
+    "10.0.0.2",
+    "100.101.102.103",
+    "fd7a:115c:a1e0::1",
+    "8.8.8.8",
+  ]) {
+    expect([address, isOtherMachine(address)]).toEqual([address, true]);
+  }
+  for (const address of [
+    "127.0.0.1",
+    "::1",
+    "::ffff:127.0.0.1",
+    "0.0.0.0",
+    "169.254.169.254",
+    "fe80::1",
+    "fd00:ec2::254",
+    "100.100.100.200",
+    "localhost",
+  ]) {
+    expect([address, isOtherMachine(address)]).toEqual([address, false]);
+  }
+});
+
 test("a host name resolves once and is refused when one of its addresses is not public", async () => {
   await expect(resolvePublic("localhost")).rejects.toThrow(
     "localhost is not a public address"
   );
   expect(await resolvePublic("[::1]", () => true)).toBe("::1");
+  // A person's own server on a LAN can have a link-local address too: its first allowed address serves.
+  const one = (address: string) => address === "127.0.0.1";
+  expect(await resolvePublic("localhost", one, true)).toBe("127.0.0.1");
 });
 
 test("the proxy refuses a tunnel, a request, and a redirect to an address that is not allowed", async () => {

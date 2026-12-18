@@ -14,10 +14,12 @@ session cookie. The routes are in `src/accounts/`.
 | `POST /api/auth/sign-in/social` | `{ provider: "google", callbackURL }` → `{ url }`: the web app opens `url`, and Google sends the person back to `callbackURL` with a session cookie. A failed sign-in comes back to `/login?error=…&error_description=…`. |
 | `POST /api/auth/sign-out` | `{ success }` |
 
-Send `Authorization: Bearer <token>`, or the session cookie, on every `/api/v1` request. A `401` response means the
-token or the session is missing or expired. Shadow checks `allowed_emails` on every request: after a restart without
-their email, a person gets `401`, also from every `/api/auth` route except sign-out. A person who leaves a company
-stops getting its event streams.
+Send the session cookie on every `/api/v1` request; a session token without the cookie's signature signs in nobody.
+A `401` response means the session is missing or expired. Shadow checks `allowed_emails` on every request: after a
+restart without their email, a person gets `401`, also from every `/api/auth` route except sign-out. A person who
+leaves a company stops getting its event streams. Their rows stay, and they are a member for nothing: the member list
+leaves them out, and their routines, reminders, intake, and Slack messages do nothing. Every
+`/api/auth/organization/…` route answers `404`: only the `/api/v1` routes change a company and its members.
 
 ## Types
 
@@ -79,6 +81,8 @@ type Step = {
 	tool: string | null; // the tool's name, such as "web_search"; "from_thread" is what another thread's agent sent, which started the work: its text the link to that thread, its output the whole message
 	input: string | null; // a tool call's arguments as JSON, cut at 1000 characters
 	output: string | null; // the start of a tool call's result, cut at 1000 characters; null until it has one
+	// In a thread that other people see, only the person of a turn gets its thoughts and the `text`, `input`, and `output`
+	// of its tool calls: for every other reader the thoughts are gone and the three are "", null, and null.
 	running: boolean;
 	failed: boolean;
 };
@@ -150,9 +154,9 @@ type Feedback = {
 	id: string;
 	kind: "error" | "missing" | "better"; // a tool failed or answered wrong; no tool can do it; an easier or faster way
 	tool: string | null; // the tool it is about
-	summary: string; // one line
-	detail: string;
-	threadId: string | null; // the thread of the turn; null when the admin does not see it, such as another person's private channel
+	summary: string | null; // one line; null when the admin does not see the thread of the turn, such as one of another person's private channel
+	detail: string | null; // null with `summary`
+	threadId: string | null; // the thread of the turn; null with `summary`
 	createdAt: number;
 };
 type Effort = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -250,7 +254,7 @@ Every delete is soft: Shadow keeps what was deleted, hidden, and no route, page,
 | `DELETE /api/v1/companies/:companyId/slack-bot` | | `204`; Shadow stops listening, and the channels and files it made stay |
 | `GET /api/v1/companies/:companyId/observability` | | `{ logsUrl, metricsUrl }`: the addresses of the company's VictoriaLogs and VictoriaMetrics, `""` when not set. Every agent of the company queries them with `observability_logs` (LogsQL) and `observability_metrics` (PromQL), without credentials, so they must be on Shadow's network, such as a VPN. Admins only, `403` for others |
 | `PUT /api/v1/companies/:companyId/observability` | `{ logsUrl, metricsUrl }` | `{ logsUrl, metricsUrl }`; `""` switches a store off; `400` for an address that is not http or https |
-| `GET /api/v1/companies/:companyId/repositories` | | `{ repositories }`: where the company's own git repositories live, such as `["github.com/example"]`; in them, people's own agents keep notes in Shadow (`/mcp/skill.md`). Admins only, `403` for others |
+| `GET /api/v1/companies/:companyId/repositories` | | `{ repositories }`: where the company's own git repositories live, such as `["github.com/example"]`; in them, people's own agents keep notes in Shadow (the instructions of `/mcp`). Admins only, `403` for others |
 | `PUT /api/v1/companies/:companyId/repositories` | `{ repositories }` | `{ repositories }`, at most 50, each a host and path without `https://`, `.git`, or a last `/`; `400` for another value |
 
 ### Threads (`src/threads/`)
@@ -284,7 +288,16 @@ The agents see each attached file by name and id; `list_files` lists the files o
 any file of the company by its id. `save_file` with `replaces` saves a new version of a file of their channel, which
 keeps its id, and `delete_file` deletes a file of their channel. With `channel`, these three work in another channel
 that the turn's realm sees, so a file goes to the channel of its subject without a thread there; another person's private
-channel is never one.
+channel is never one. In a thread that other people see, `list_files` names only the channels that all its readers see.
+
+Private is the default for what an agent writes. The agent of an orchestrator or of a thread in a private channel
+writes where other people see it only with `shared: true`, which it sets only when the person asked to share the work
+there or named that place: `start_thread`, `send_to_thread`, `save_file`, `delete_file`, `artifacts_create`, and
+`routines_create` take it. Without it the call fails, and the error says who sees the place. No person approves
+anything for this. `start_thread` without a channel starts in the thread's own channel, for an orchestrator in its
+person's own channel. `send_to_thread` to a settled thread needs `reopen: true`. In a thread that other people see,
+`recall` and `list_channels` give only what all its readers see; `recall` with `mine: true` adds the private data of
+the person whose message the turn answers. The channel lists of the agents say who sees each channel.
 
 Each member has an orchestrator of their own in the company, their personal assistant: one thread that never ends,
 which the company opens on, and whose agent gives work to the threads of the channels. Only its person reads and
@@ -365,7 +378,8 @@ the background.
 An artifact is a page or a small app that an agent makes in a thread with its `artifacts_create`, `artifacts_update`,
 `artifacts_edit`, `artifacts_read`, `artifacts_list`, `artifacts_data`, and `artifacts_set_data` tools. It belongs to the
 thread's channel, or to a channel the agent names: every thread of the channel sees it, and it stays after the thread
-is settled. The orchestrator's belong to the company. `content` is the
+is settled. The orchestrator's are in its person's own channel. Only a person makes an artifact public, with
+`PUT /api/v1/artifacts/:artifactId`; the tools of the agents cannot. `content` is the
 agent's HTML with a content policy and Shadow's `shadow` runtime at the start of the page. The policy lets scripts,
 styles, and fonts come only from cdn.jsdelivr.net, unpkg.com, cdnjs.cloudflare.com, and Google Fonts, and pictures
 only from the page itself. The runtime sends each call as a message on a
@@ -392,7 +406,7 @@ The web app opens an artifact at its `url`, with no `/api` prefix:
 | Request | Response |
 | --- | --- |
 | `GET /a/:artifactId` | The page: a frame with the artifact. A public visitor without a session gets a `shadow-visitor` cookie; the runtime keeps their data under its hash. A signed-out person goes to `/login?next=/a/:artifactId` for a members artifact. |
-| `GET /a/:artifactId/content` | `content`, with `Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads` and the page's content policy: it runs without the site's origin, so it cannot read Shadow's cookies or call Shadow, and it loads no pictures from other sites |
+| `GET /a/:artifactId/content` | `content`, with `Content-Security-Policy: sandbox allow-scripts allow-forms allow-modals allow-downloads` and the page's content policy: it runs without the site's origin, so it cannot read Shadow's cookies or call Shadow, and it loads no pictures from other sites |
 | `POST /a/:artifactId/rpc` | `{ op, args }` → `{ result }`, as the session's user or the `shadow-visitor` cookie's visitor. Only from Shadow's own origin. |
 
 With `share_url` set, its host serves public artifacts at `/:artifactId`, `/:artifactId/content`, and
@@ -464,7 +478,7 @@ issue goes to the channels that every member sees and that named its key in Slac
 chooses the channels of the other issues that were made, moved, or commented, and most go nowhere. Each channel gets
 `linear-YYYY-MM-DD.md` with the issues of that day. An issue that finishes, or that the model says matters now, gets a
 message without an agent in the channel's thread of the issue, at most 4 in a channel an hour, never from the first
-read.
+read. The feed leaves out the issues of private Linear teams: they go to no channel, no model call, and no ledger.
 
 ### Routines (`src/routines/`)
 
@@ -476,7 +490,8 @@ read.
 | `DELETE /api/v1/routines/:routineId` | | `204`; its thread stays |
 
 People create and change routines by asking an agent in a thread: agents have the `routines_create`,
-`routines_update`, `routines_delete`, `routines_list`, and `routines_test_script` tools. A routine runs as the person
+`routines_update`, `routines_delete`, `routines_list`, and `routines_test_script` tools; a turn without a person
+creates and changes none. A routine runs as the person
 who last wrote its instructions or script; a change of only its name, schedule, or pause keeps that person. Only that
 person tests a script with the values the routine stored. When that person is no longer a member, each run fails until
 a member changes the routine. A run that a stop or a restart of Shadow cuts off stays `running`, and ends when Shadow
@@ -636,8 +651,9 @@ schedule or time cannot run.
 
 Agents in every thread have `feedback_report`: when a tool fails or answers wrong, when no tool can do what the work
 needs, or when they see an easier way, they report it once and continue. A report keeps its thread and the person of
-its turn. An admin reads every report, also those from another person's private turns, without the link to
-a thread they do not see; the agent describes Shadow, not the person.
+its turn. An admin reads the text of a report and gets the link to its thread only when the admin sees that thread. A
+report from another thread, such as another person's private one, gives only its kind, tool, and time; the agent
+describes Shadow, not the person.
 
 ### Slack (`src/slack/`)
 
@@ -687,8 +703,8 @@ JSON routes do.
 
 | Request | Response |
 | --- | --- |
-| `POST /mcp` | Streamable HTTP MCP, stateless, with `Authorization: Bearer <access token>`. Without a valid token, `401` with `WWW-Authenticate: Bearer resource_metadata="…/.well-known/oauth-protected-resource/mcp"`; `403` before an admin adds the person. Tools: `ask` (a message to the person's orchestrator, a thread, or a new thread in a channel; it waits up to 10 minutes for the answer), `approve`, `list_channels`, `list_threads`, `read_thread`, `search`, `list_files`, `read_file`, `save_file`, `list_artifacts`, `read_artifact`, `create_artifact`, `update_artifact`, `computer_run`, in the person's own folder on the shared work computer, and `note`, which saves a decision, fact, finished task, problem, or error as `note-YYYY-MM-DD-<title>.md` in the given channel, or in the channel of its topic that the fast model chooses among the person's channels, else in the person's own channel; it tells nobody |
-| `GET /mcp/skill.md` | No sign-in. The `shadow-notes` skill that **Connect your agent** installs: in a repository under one of the company's repositories (Company settings), the agent keeps notes with `note` as it works |
+| `POST /mcp` | Streamable HTTP MCP, stateless, with `Authorization: Bearer <access token>`. Without a valid token, `401` with `WWW-Authenticate: Bearer resource_metadata="…/.well-known/oauth-protected-resource/mcp"`; `403` before an admin adds the person. Tools: `ask` (a message to the person's orchestrator, a thread, or a new thread in a channel; it waits up to 10 minutes for the answer), `approve`, `list_channels`, `list_threads`, `read_thread`, `search`, `list_files`, `read_file`, `save_file`, `list_artifacts`, `read_artifact`, `create_artifact`, `update_artifact`, and `note`, which saves a decision, fact, finished task, problem, or error as `note-YYYY-MM-DD-<title>.md` in the person's own channel, or in the channel that the call names; it tells nobody |
+| `GET /mcp/skill.md` | No sign-in. The `shadow-notes` skill that **Connect your agent** installs: the agent keeps notes with `note` as it works on the company's code. It is the same text for everyone and has no data of the company; the server's instructions name the company's repositories (Company settings) to an agent that signed in |
 | `GET /.well-known/oauth-protected-resource`, `…/mcp` | RFC 9728 metadata of `/mcp`: its authorization server is `<base_url>/api/auth` |
 | `GET /.well-known/oauth-authorization-server`, `…/api/auth` | RFC 8414 metadata of better-auth's OAuth server: `/api/auth/oauth2/register`, `…/authorize`, `…/token`, `…/consent`, `…/revoke` |
 | `GET /consent` | The web app's page where the signed-in person allows or denies the agent; `/login` passes the signed OAuth query on to Google sign-in, so the flow goes on after it |
@@ -701,6 +717,10 @@ JSON routes do.
 
 Errors other than `401`, `204`, and `404` have the body `{ error: string }`.
 
+Every route declares who it answers (`RouteAuth` in `src/app/http.ts`). Only these answer a person who is not signed
+in: the web app's page and files, the OAuth metadata under `/.well-known/`, `/mcp/skill.md`, `/api/auth/…`, and the
+link of a public artifact. `test/architecture.test.ts` lists them.
+
 ## Isolation
 
 - Every member sees the channels that are not private, with their threads, files, artifacts, and routines. A private
@@ -709,7 +729,9 @@ Errors other than `401`, `204`, and `404` have the body `{ error: string }`.
   message the turn answers (also through a relay, routine, or reminder). What that turn writes there, every member
   reads. Its tools, recall, routines, and reminders follow this rule; notifications follow the thread. An orchestrator
   remembers only its own conversation and the results sent back to it. A thread of a channel may still report back to the
-  orchestrator that gave it work.
+  orchestrator that gave it work: a thread that other people see only in the turn that works on what that orchestrator
+  sent, because a message to an orchestrator runs with its person's accounts. A Slack reply that Shadow only keeps is
+  nobody's request, so it never changes the person of a turn.
 - Search is one index of the company; each search leaves out what the person may not see before it ranks, so
   neither the scores nor the limit depend on another person's private data.
 - The LLM provider, which an admin connects once in Company settings, serves
@@ -722,11 +744,10 @@ Errors other than `401`, `204`, and `404` have the body `{ error: string }`.
   `host = "127.0.0.1"` behind Caddy can trust. An IPv6 client is its /48 network. Keep private things in members
   artifacts.
 - Each thread is one conversation in its company's Pi Durable session, a SQLite file in the company's directory.
-- A connector tool that sends a message as a person, such as `slack_send`, waits for the credential owner's approval before every call. A routine's script cannot call it. An MCP tool that acts as a person where others see it, such as one that comments or invites guests, waits for the same approval.
+- A connector tool that sends a message as a person, such as `slack_send`, waits for the credential owner's approval before every call. A routine's script cannot call it. An MCP tool that acts as a person where others see it, such as one that comments or invites guests, waits for the same approval. After the person allows a call, Shadow reads again what the call does: when it changed, such as a draft with another recipient or text, the call does not run. An MCP call whose arguments are longer than 2,500 characters does not run, because the person could not read all of them.
 - Agents reach public addresses only: the browser and `save_file` go through Shadow's egress proxy, which refuses
   loopback, private, link-local, and other non-public addresses after each DNS answer and redirect. Each person of a
-  thread has a browser of their own, with their own logins. All agents share one work computer, a macOS VM whose
-  firewall lets it reach only public addresses.
+  thread has a browser of their own, with their own logins.
 - A codemode script stops after 15 minutes. A routine runs at most every 15 minutes.
 - A credential belongs to the person who connected it. Only that person's turns use it. Secrets never
   leave the server.

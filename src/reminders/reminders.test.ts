@@ -19,6 +19,8 @@ function setup(
 ) {
   const database = authDatabase();
   migrate(database);
+  /** The members who do not see the thread, as those outside its Slack group. */
+  const outside = new Set<string>();
   const threadsOf = (companyId: string) =>
     companyId === "home"
       ? [
@@ -59,7 +61,8 @@ function setup(
     agentMember() {
       return alice;
     },
-    threadsIn: (companyId: string) => threadsOf(companyId),
+    threadsIn: (companyId: string, realm: string | null) =>
+      realm !== null && outside.has(realm) ? [] : threadsOf(companyId),
     allThreadsIn: (companyId: string) => threadsOf(companyId),
     threadOf: (companyId: string, conversationId: number) =>
       threadsOf(companyId).find(
@@ -100,6 +103,7 @@ function setup(
     calls,
     requesters,
     asking,
+    outside,
   };
 }
 
@@ -303,4 +307,28 @@ test("a reminder runs as the person who asked for it or last changed it, not as 
   await Promise.all(reminders.tick(older.dueAt));
   expect(requesters).toEqual([alice.id, bob.id, null]);
   database.close();
+});
+
+test("a reminder goes only to a person who sees its thread, such as one of a Slack group", async () => {
+  const { reminders, calls, outside } = setup();
+  // The thread's realm is null, as in a Slack group DM that Bob is not in.
+  outside.add(bob.id);
+  expect(() =>
+    reminders.create("home", alice, "thread", bob.id, {
+      id: "for-bob",
+      createdBy: alice.id,
+      text: "Read the group's plan",
+      ...time,
+    })
+  ).toThrow();
+  const reminder = reminders.create("home", alice, "thread", alice.id, {
+    id: "for-alice",
+    createdBy: alice.id,
+    text: "Read the group's plan",
+    ...time,
+  });
+  // Alice leaves the group before the reminder is due: it does not run for her.
+  outside.add(alice.id);
+  await Promise.all(reminders.tick(reminder.dueAt));
+  expect(calls).toEqual([]);
 });

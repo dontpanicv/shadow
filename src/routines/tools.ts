@@ -1,6 +1,7 @@
 import { Type } from "@earendil-works/pi-ai";
 import { type ConversationId, defineTool } from "@earendil-works/pi-durable";
 import { randomUUIDv5 } from "bun";
+import { requireShared } from "../companies/companies.ts";
 import { timeZone } from "../platform/time.ts";
 import type {
   Routine,
@@ -32,12 +33,14 @@ export function routineTools(
     threads.realm(companyId, conversationId);
   const channelOf = async (
     name: string | undefined,
-    conversationId: ConversationId
+    conversationId: ConversationId,
+    shared?: boolean
   ) => {
     const channels = companies.channelsIn(
       companyId,
       await realmOf(conversationId)
     );
+    const thread = companies.threadOf(companyId, conversationId);
     if (name) {
       const channel = channels.find(
         (candidate) => candidate.name === name.replace(/^#/, "").toLowerCase()
@@ -47,9 +50,12 @@ export function routineTools(
           `There is no channel #${name}. list_channels shows the channels.`
         );
       }
+      // A routine of a private thread runs where others read its answers only when its agent says so.
+      if (thread) {
+        requireShared(thread, channel, shared);
+      }
       return channel;
     }
-    const thread = companies.threadOf(companyId, conversationId);
     // A person's own thread lives in a shared channel; a routine from it runs in their own private channel.
     if (thread?.ownerId) {
       const own = channels.find(
@@ -124,6 +130,12 @@ export function routineTools(
               "Also post each answer in the Slack channel that the channel copies, such as when it was asked for in Slack. Default false",
           })
         ),
+        shared: Type.Optional(
+          Type.Boolean({
+            description:
+              "From a person's own thread or private channel: true for a channel that other people see. Only when the person asked for the routine there",
+          })
+        ),
       }),
       // The id comes from the task, so a rerun after a crash finds the routine it made before.
       replay: "safe",
@@ -136,7 +148,11 @@ export function routineTools(
         if (!requester) {
           throw new Error("Only a person's own request makes a routine.");
         }
-        const channel = await channelOf(args.channel, api.conversationId);
+        const channel = await channelOf(
+          args.channel,
+          api.conversationId,
+          args.shared
+        );
         const routine = routines.create(companyId, channel.id, {
           name: args.name,
           schedule: args.schedule,
@@ -183,12 +199,15 @@ export function routineTools(
           companyId,
           api.conversationId
         );
+        if (!requester) {
+          throw new Error("Only a person's own request changes a routine.");
+        }
         const routine = routines.update(
           companyId,
           await realmOf(api.conversationId),
           routineId,
           { ...changes, postInSlack },
-          requester?.id ?? "shadow"
+          requester.id
         );
         return {
           output: [

@@ -111,7 +111,7 @@ interface Issue {
   readonly description: string | null;
   readonly priorityLabel: string;
   readonly state: { readonly name: string; readonly type: string };
-  readonly team: { readonly key: string };
+  readonly team: { readonly key: string; readonly private: boolean };
   readonly project: { readonly name: string } | null;
   readonly assignee: { readonly name: string } | null;
   readonly labels: { readonly nodes: readonly { readonly name: string }[] };
@@ -156,7 +156,7 @@ const QUERY = `query Feed($since: DateTimeOrDuration!, $after: String) {
   issues(first: ${PAGE}, after: $after, orderBy: updatedAt, includeArchived: true, filter: { updatedAt: { gt: $since } }) {
     nodes {
       id identifier title url createdAt updatedAt description priorityLabel
-      state { name type } team { key } project { name } assignee { name }
+      state { name type } team { key private } project { name } assignee { name }
       labels(first: 10) { nodes { name } }
       history(first: 10) { nodes { createdAt actor { name } fromState { name } toState { name } } }
       comments(first: 10, filter: { createdAt: { gt: $since } }) { nodes { createdAt body user { name } } }
@@ -297,7 +297,10 @@ export class LinearFeed {
     }
   }
 
-  /** The issues that changed since a time, newest first. */
+  /**
+   * The issues that changed since a time, newest first, without those of private teams: the feed files into channels
+   * that every member sees, so nothing of a team that only some people see goes on from here.
+   */
   private async read(key: string, since: number): Promise<Issue[]> {
     const issues: Issue[] = [];
     let after: string | null = null;
@@ -313,7 +316,9 @@ export class LinearFeed {
           pageInfo: { hasNextPage: boolean; endCursor: string | null };
         };
       };
-      issues.push(...data.issues.nodes);
+      issues.push(
+        ...data.issues.nodes.filter((issue) => issue.team.private === false)
+      );
       if (!data.issues.pageInfo.hasNextPage) {
         break;
       }

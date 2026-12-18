@@ -71,8 +71,17 @@ export function fakeSlack() {
         data: JSON.stringify({ envelope_id: crypto.randomUUID(), ...envelope }),
       });
     },
+    /** Sends an event; a message without a `channel_type` is one of a public channel, as Slack always names the type. */
     event(event: Record<string, unknown>) {
-      slack.send({ type: "events_api", payload: { event } });
+      slack.send({
+        type: "events_api",
+        payload: {
+          event:
+            event.type === "message"
+              ? { channel_type: "channel", ...event }
+              : event,
+        },
+      });
     },
     /** A write of Shadow, such as chat.postMessage: kept in `writes`, with a new message ts. */
     write(method: string, body: Record<string, unknown>) {

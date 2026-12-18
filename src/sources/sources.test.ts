@@ -52,7 +52,6 @@ test("a source is cloned, follows its branch, and agents search, read, and see i
     "secret-token"
   );
   await sources.pull();
-  expect(sources.version()).toBe(1);
   expect(sources.skills()).toEqual([
     {
       source: "acme",
@@ -98,16 +97,14 @@ test("a source is cloned, follows its branch, and agents search, read, and see i
     ).text()
   ).not.toContain("secret-token");
 
-  // A new commit on the branch reaches the copy at the next pull; a pull without one changes nothing.
+  // A new commit on the branch reaches the copy at the next pull.
   await Bun.write(join(origin, "src.ts"), "export const refund = 60;\n");
   await git("commit", "--quiet", "-am", "Longer refunds");
   await sources.pull();
-  expect(sources.version()).toBe(2);
   expect(await sources.search("refund = 60", {})).toBe(
     "acme/src.ts:1:export const refund = 60;"
   );
   await sources.pull();
-  expect(sources.version()).toBe(2);
   const log = await sources.history("acme", { path: "src.ts" });
   expect(log).toMatch(/^[0-9a-f]+ \d{4}-\d\d-\d\d Anna: Longer refunds\n/);
   expect(log).toContain("Anna: Add refunds");

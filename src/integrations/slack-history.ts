@@ -83,6 +83,8 @@ export interface SlackReaction {
 export interface SlackMessageEvent {
   readonly type: "message";
   readonly channel: string;
+  /** `channel` for a public channel; `group`, `mpim`, or `im` for a conversation that not every member sees. */
+  readonly channel_type?: string;
   readonly subtype?: string;
   readonly ts?: string;
   readonly deleted_ts?: string;
@@ -277,7 +279,10 @@ export class SlackHistory {
     });
   }
 
-  /** Keeps what one message event changed: a new message or reply, an edit, or a delete. */
+  /**
+   * Keeps what one message event changed: a new message or reply, an edit, or a delete. Only an event of a public
+   * channel is kept: a channel that became private keeps its ID, and its list is read again a moment later.
+   */
   async event(
     companyId: string,
     token: string,
@@ -287,7 +292,12 @@ export class SlackHistory {
     const channel = this.slackChannels(companyId).find(
       (candidate) => candidate.slackId === event.channel
     );
-    if (!channel || SKIPPED.has(event.subtype ?? "")) {
+    if (
+      !channel ||
+      // Slack names the kind on every message event; one without it stays, so no edit or delete of the copy is lost.
+      (event.channel_type ?? "channel") !== "channel" ||
+      SKIPPED.has(event.subtype ?? "")
+    ) {
       return;
     }
     if (event.subtype === "message_deleted" && event.deleted_ts) {

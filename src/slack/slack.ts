@@ -191,8 +191,8 @@ export class SlackSurface implements SlackSurfacePort {
     private readonly baseUrl: string
   ) {
     bot.attach(this);
-    notifications.onDelivery((notification, userId, markdown) =>
-      this.detach(() => this.deliver(notification, userId, markdown))
+    notifications.onDelivery((notification, userId, markdown, whole) =>
+      this.detach(() => this.deliver(notification, userId, markdown, whole))
     );
   }
 
@@ -226,7 +226,7 @@ export class SlackSurface implements SlackSurfacePort {
       this.detach(() =>
         slack.text?.includes(`<@${this.bot.client(companyId)?.botUserId}>`)
           ? this.group(companyId, slack, "group DM")
-          : this.listenGroup(companyId, slack)
+          : this.recordPrivateMessage(companyId, slack)
       );
     } else if (slack.type === "message" && slack.channel_type === "group") {
       this.detach(() => this.recordPrivateMessage(companyId, slack));
@@ -820,66 +820,6 @@ export class SlackSurface implements SlackSurfacePort {
     }
   }
 
-  /** A group DM uses the company goal, but only its current participants can see its Shadow channel. */
-  private async listenGroup(
-    companyId: string,
-    event: SlackEvent
-  ): Promise<void> {
-    const client = this.bot.client(companyId);
-    if (!(client && event.user && isAmbient(event, client.botUserId))) {
-      return;
-    }
-    if (!(await this.person(companyId, client, event.user))) {
-      return;
-    }
-    const channel = await this.refreshPrivateConversation(
-      companyId,
-      event.channel,
-      "group DM"
-    );
-    if (!channel || this.isOff(companyId, channel.id)) {
-      return;
-    }
-    const root = event.thread_ts ?? event.ts;
-    const known = this.conversation(companyId, event.channel, root);
-    if (known) {
-      await this.recordPrivateMessage(companyId, event);
-    }
-    const followed = Boolean(
-      event.thread_ts && known && (known.followed_until ?? 0) > Date.now()
-    );
-    const goal = this.goalOf(companyId, channel.id);
-    if (!(followed || (goal && !event.thread_ts))) {
-      return;
-    }
-    const response = (await client.call(
-      event.thread_ts ? "conversations.replies" : "conversations.history",
-      {
-        channel: event.channel,
-        limit: "10",
-        ...(event.thread_ts ? { ts: root } : {}),
-      }
-    )) as { messages?: { user?: string; text?: string; ts: string }[] };
-    const messages = await Promise.all(
-      (response.messages ?? []).slice(0, 10).map(async (message) => ({
-        ts: message.ts,
-        author: message.user
-          ? await this.slackName(companyId, client, message.user)
-          : "Someone",
-        text: await client.plain(message.text ?? ""),
-      }))
-    );
-    messages.sort((left, right) => Number(left.ts) - Number(right.ts));
-    await this.screen(
-      companyId,
-      client,
-      event,
-      channel,
-      { root, known, goal: followed ? null : goal },
-      messages
-    );
-  }
-
   /** The cheap check, after the mute and the hourly cap; a message that passes goes to an agent turn. */
   private async screen(
     companyId: string,
@@ -890,12 +830,7 @@ export class SlackSurface implements SlackSurfacePort {
       readonly root: string;
       readonly known: Conversation | null;
       readonly goal: ChannelGoal | null;
-    },
-    privateMessages?: {
-      readonly ts: string;
-      readonly author: string;
-      readonly text: string;
-    }[]
+    }
   ): Promise<void> {
     const log = this.logger(companyId, channel.id, event, place.root);
     if (place.known?.muted) {
@@ -906,13 +841,16 @@ export class SlackSurface implements SlackSurfacePort {
       log("cap", null, "capped");
       return;
     }
-    const messages =
-      privateMessages ??
-      client.transcript(event.channel, event.thread_ts ? place.root : null, 10);
-    const member = this.companies.agentMember(companyId);
-    const brief = privateMessages
-      ? null
-      : await this.threads.brief(companyId, channel.id, member);
+    const messages = client.transcript(
+      event.channel,
+      event.thread_ts ? place.root : null,
+      10
+    );
+    const brief = await this.threads.brief(
+      companyId,
+      channel.id,
+      this.companies.agentMember(companyId)
+    );
     const check = await checkMessage(
       (system, text, signal) =>
         this.llm.complete(
@@ -943,8 +881,7 @@ export class SlackSurface implements SlackSurfacePort {
         event,
         channel,
         place,
-        messages.at(-1)?.text ?? "Slack",
-        privateMessages
+        messages.at(-1)?.text ?? "Slack"
       );
       log(check.reason, check.probability, replied ? "replied" : "quiet");
     } catch (error) {
@@ -967,12 +904,7 @@ export class SlackSurface implements SlackSurfacePort {
       readonly known: Conversation | null;
       readonly goal: ChannelGoal | null;
     },
-    title: string,
-    privateMessages?: {
-      readonly ts: string;
-      readonly author: string;
-      readonly text: string;
-    }[]
+    title: string
   ): Promise<boolean> {
     const { root, known } = place;
     const thread = known
@@ -990,16 +922,12 @@ export class SlackSurface implements SlackSurfacePort {
     if (!known) {
       this.saveConversation(companyId, event.channel, root, thread.id);
     }
-    const since =
-      privateMessages?.filter(
-        (message) => Number(message.ts) > Number(known?.last_reply_ts ?? "0")
-      ) ??
-      client.transcript(
-        event.channel,
-        event.thread_ts ? root : null,
-        30,
-        known?.last_reply_ts ?? "0"
-      );
+    const since = client.transcript(
+      event.channel,
+      event.thread_ts ? root : null,
+      30,
+      known?.last_reply_ts ?? "0"
+    );
     const answer = await this.threads.instruct(
       thread,
       ambientTask(channel.name, place.goal, since),
@@ -1206,6 +1134,8 @@ export class SlackSurface implements SlackSurfacePort {
       readonly kind: string;
       readonly name: string;
       readonly schedule: string | null;
+      /** What a routine does with each run, which the person reads before they accept; null for a reminder. */
+      readonly instructions: string | null;
     },
     personId: string
   ): Promise<void> {
@@ -1224,20 +1154,35 @@ export class SlackSurface implements SlackSurfacePort {
       offer.kind === "routine"
         ? `the routine **${offer.name}** (\`${offer.schedule}\`), which posts here`
         : `a reminder: **${offer.name}**`;
+    const does = offer.instructions
+      ? `\n\nWhat it does with each run:\n${offer.instructions.replace(/^/gm, "> ")}`
+      : "";
     const value = JSON.stringify({ id: offer.id, kind: offer.kind });
-    await client.post("chat.postMessage", {
-      channel: place.channel,
-      thread_ts: place.root,
-      ...markdownMessage(
-        `${who}, I can set up ${what}. It is yours, and starts only when you say so.`,
-        [
-          buttons([
-            { id: "shadow_accept", text: "Set it up", value, style: "primary" },
-            { id: "shadow_decline", text: "No, thanks", value },
-          ]),
-        ]
-      ),
-    });
+    const parts = answerParts(
+      `${who}, I can set up ${what}. It is yours, and starts only when you say so.${does}`
+    );
+    for (const [index, part] of parts.entries()) {
+      await client.post("chat.postMessage", {
+        channel: place.channel,
+        thread_ts: place.root,
+        ...markdownMessage(
+          part,
+          index === parts.length - 1
+            ? [
+                buttons([
+                  {
+                    id: "shadow_accept",
+                    text: "Set it up",
+                    value,
+                    style: "primary",
+                  },
+                  { id: "shadow_decline", text: "No, thanks", value },
+                ]),
+              ]
+            : []
+        ),
+      });
+    }
   }
 
   /** Answers an offer for its person: an accepted routine is theirs and posts in its Slack channel; others are told no. */
@@ -1327,11 +1272,16 @@ export class SlackSurface implements SlackSurfacePort {
 
   // Notices, routines, Home, and links
 
-  /** A notification that its person has not seen, also as a Slack DM, all of it, such as the whole morning briefing. */
+  /**
+   * A notification that its person has not seen, also as a Slack DM. One about a thread or a channel that belongs to
+   * one person has only its title and the link there, so their private text stays in Shadow; `whole` sends all of it,
+   * as for the Morning brief.
+   */
   private async deliver(
     notification: Notification,
     userId: string,
-    markdown: string
+    markdown: string,
+    whole: boolean
   ): Promise<void> {
     const client = this.bot.client(notification.companyId);
     const slackUser = this.slackUserOf(notification.companyId, userId);
@@ -1342,11 +1292,21 @@ export class SlackSurface implements SlackSurfacePort {
       ? this.threadLink(notification.companyId, notification.threadId)
       : `${this.baseUrl}/c/${notification.companyId}/inbox`;
     const channel = await this.dmChannel(client, slackUser);
+    // A thread or a channel that is gone counts as private.
+    const personal = notification.threadId
+      ? this.companies
+          .allThreadsIn(notification.companyId)
+          .find((thread) => thread.id === notification.threadId)?.realm !== null
+      : this.companies
+          .channelsIn(notification.companyId, userId)
+          .find((seen) => seen.id === notification.channelId)?.ownerId !== null;
     const parts = answerParts(
-      slackMarkdown(`**${notification.title}**\n\n${markdown}`, {
-        baseUrl: this.baseUrl,
-        companyId: notification.companyId,
-      })
+      slackMarkdown(
+        whole || !personal
+          ? `**${notification.title}**\n\n${markdown}`
+          : `**${notification.title}**`,
+        { baseUrl: this.baseUrl, companyId: notification.companyId }
+      )
     );
     for (const [index, part] of parts.entries()) {
       await client.post("chat.postMessage", {
@@ -1452,6 +1412,10 @@ export class SlackSurface implements SlackSurfacePort {
       return;
     }
     const member = this.companies.agentMember(companyId);
+    // A preview shows where anyone in Slack may read it, so only for an artifact of a channel that every member sees.
+    const shared = new Set(
+      this.companies.channelsIn(companyId, null).map((channel) => channel.id)
+    );
     const unfurls: Record<string, unknown> = {};
     for (const { url } of links) {
       const id = /\/a\/([a-z]+(?:-[a-z]+){1,3})(?:\/|$)/.exec(url)?.[1];
@@ -1460,6 +1424,9 @@ export class SlackSurface implements SlackSurfacePort {
       }
       try {
         const artifact = this.artifacts.get(id, member);
+        if (!shared.has(artifact.channelId)) {
+          continue;
+        }
         unfurls[url] = {
           blocks: [
             { type: "markdown", text: `**${artifact.title}**` },
@@ -1467,7 +1434,7 @@ export class SlackSurface implements SlackSurfacePort {
           ],
         };
       } catch {
-        // A link to an artifact that is gone, or of a private channel, shows nothing.
+        // A link to an artifact that is gone shows nothing.
       }
     }
     if (Object.keys(unfurls).length > 0) {

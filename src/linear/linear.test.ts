@@ -51,7 +51,7 @@ function issue(
       name: changes.state?.[1] ?? "In Progress",
       type: changes.state?.[2] ?? "started",
     },
-    team: { key: "PIP" },
+    team: { key: "PIP", private: false },
     project: null,
     assignee: { name: "Ann" },
     labels: { nodes: [] },
@@ -256,6 +256,29 @@ test("the first read files the last 30 days silently, and later reads post what 
     ["PIP-2", "client-acme", "filed", "model"],
     ["PIP-1", "pipes-dev", "filed", "mentioned"],
   ]);
+});
+
+test("an issue of a private Linear team goes nowhere: no file, no model call, no post, and no ledger", async () => {
+  const shadow = setup();
+  const team = { key: "PIP", private: true };
+  shadow.setIssues([
+    // Without the rule, PIP-1 goes to the channel that named it, and PIP-2 to the model.
+    {
+      ...issue("PIP-1", NOW - 60 * MINUTE, {
+        state: ["In Progress", "Done", "completed"],
+      }),
+      team,
+    },
+    {
+      ...issue("PIP-2", NOW - 50 * MINUTE, { comment: "A secret plan" }),
+      team,
+    },
+  ]);
+  await shadow.feed.tick(NOW);
+  expect(shadow.asked).toEqual([]);
+  expect(shadow.files).toEqual([]);
+  expect(shadow.posts).toEqual([]);
+  expect(shadow.changed).toEqual([]);
 });
 
 test("a failed read keeps where the next one starts, and says why", async () => {

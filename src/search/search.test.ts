@@ -9,6 +9,7 @@ import {
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
 import { HttpRouter } from "effect/http";
+import { cookieOf } from "../../test/harness.ts";
 import { type App, closeApp, createApp } from "../app/app.ts";
 import { routes } from "../app/http.ts";
 import { allRoutes } from "../app/routes.ts";
@@ -224,14 +225,14 @@ test("search covers one company and never another, also through the agent's reca
   const response = await handler(
     new Request(
       `http://shadow.test/api/v1/companies/${company.id}/search?q=dentist`,
-      { headers: { authorization: `Bearer ${otto.token}` } }
+      { headers: { cookie: await cookieOf(app, otto.token) } }
     )
   );
   expect(response.status).toBe(404);
   const own = await handler(
     new Request(
       `http://shadow.test/api/v1/companies/${work.id}/search?q=dentist`,
-      { headers: { authorization: `Bearer ${otto.token}` } }
+      { headers: { cookie: await cookieOf(app, otto.token) } }
     )
   );
   expect(
@@ -270,12 +271,12 @@ test("each person sees only their own recent searches, newest first, and a searc
   const eva = await person("Eva", "eva@example.com");
   const karel = await person("Karel", "karel@example.com");
   const home = await app.companies.create(eva.user, "Home");
-  const searches = (token: string, query?: string) =>
+  const searches = async (token: string, query?: string) =>
     handler(
       new Request(`http://shadow.test/api/v1/companies/${home.id}/searches`, {
         method: query === undefined ? "GET" : "POST",
         headers: {
-          authorization: `Bearer ${token}`,
+          cookie: await cookieOf(app, token),
           "content-type": "application/json",
         },
         body: query === undefined ? undefined : JSON.stringify({ query }),

@@ -8,7 +8,10 @@ import type { SlackSurface } from "./slack.ts";
 /** Whose private data a turn's tools see: `Threads.realm`. */
 export type NoticeRealmOf = (conversationId: ConversationId) => Promise<Realm>;
 
-type NoticeCompanies = Pick<Companies, "agentMember" | "members" | "threadOf">;
+type NoticeCompanies = Pick<
+  Companies,
+  "agentMember" | "members" | "personalChannelOf" | "threadOf" | "threadsIn"
+>;
 
 /**
  * The tools of notices: tell one member something privately, and offer one member a routine or a reminder. An
@@ -24,7 +27,8 @@ export function noticeTools(
   realmOf: NoticeRealmOf,
   companyId: string
 ) {
-  const memberNamed = (person: string): Member => {
+  /** The member named `person`, who must see the thread: not every member sees a thread of a Slack group. */
+  const memberNamed = (person: string, threadId: string): Member => {
     const wanted = person.trim().toLowerCase();
     const member = companies
       .members(companyId, companies.agentMember(companyId))
@@ -37,6 +41,13 @@ export function noticeTools(
       throw new Error(
         `No member is ${person}; name a member exactly, or use their email.`
       );
+    }
+    if (
+      !companies
+        .threadsIn(companyId, member.userId)
+        .some((thread) => thread.id === threadId)
+    ) {
+      throw new Error(`${member.name} does not see this thread.`);
     }
     return member;
   };
@@ -61,7 +72,7 @@ export function noticeTools(
       replay: "safe",
       execute: async (args, api) => {
         const thread = threadOf(api.conversationId);
-        const member = memberNamed(args.person);
+        const member = memberNamed(args.person, thread.id);
         const realm = await realmOf(api.conversationId);
         if (realm !== null && realm !== member.userId) {
           throw new Error(
@@ -118,7 +129,7 @@ export function noticeTools(
       replay: "safe",
       execute: async (args, api) => {
         const thread = threadOf(api.conversationId);
-        const member = memberNamed(args.person);
+        const member = memberNamed(args.person, thread.id);
         const routine = args.kind === "routine";
         if (routine && !(args.schedule && args.instructions)) {
           throw new Error("A routine needs a schedule and instructions.");
@@ -129,7 +140,14 @@ export function noticeTools(
         const id = agenda.offer(
           companyId,
           thread.id,
-          thread.channelId,
+          // An orchestrator sits in a channel that others see: its person's routine goes to their own channel.
+          thread.ownerId === null
+            ? thread.channelId
+            : companies.personalChannelOf(companyId, {
+                id: member.userId,
+                name: member.name,
+                email: member.email,
+              }).id,
           routine
             ? {
                 kind: "routine",
@@ -159,6 +177,7 @@ export function noticeTools(
             kind: args.kind,
             name: args.name,
             schedule: args.schedule ?? null,
+            instructions: routine ? args.instructions! : null,
           },
           member.userId
         );

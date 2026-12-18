@@ -51,7 +51,7 @@ export const threadApiRoutes: readonly Route[] = [
       const thread = app.companies.thread(params.thread!, user);
       return json({
         thread: summary(thread),
-        ...(await app.threads.messages(thread)),
+        ...(await app.threads.messages(thread, false, user.id)),
       });
     }),
   ],
@@ -98,15 +98,19 @@ export const threadApiRoutes: readonly Route[] = [
       const thread = app.companies.thread(params.thread!, user);
       return eventStream(
         async (send) => {
-          const stop = await app.threads.watch(thread, (state) => {
-            // The thread as it is now, such as in the channel it moved to; nothing once the person no longer sees it.
-            const current = app.companies
-              .threadsIn(thread.companyId, user.id)
-              .find((candidate) => candidate.id === thread.id);
-            if (current) {
-              send("thread", { thread: summary(current), ...state });
-            }
-          });
+          const stop = await app.threads.watch(
+            thread,
+            (state) => {
+              // The thread as it is now, such as in the channel it moved to; nothing once the person no longer sees it.
+              const current = app.companies
+                .threadsIn(thread.companyId, user.id)
+                .find((candidate) => candidate.id === thread.id);
+              if (current) {
+                send("thread", { thread: summary(current), ...state });
+              }
+            },
+            user.id
+          );
           // While a screen follows the thread, its person sees what happens there and gets no notification for it.
           const unwatch = app.notifications.watch(user, thread.id);
           return async () => {
@@ -248,8 +252,7 @@ export const threadApiRoutes: readonly Route[] = [
       return new Response(jpeg, {
         headers: {
           "content-type": "image/jpeg",
-          // A changed file keeps its id and address.
-          "cache-control": "no-cache",
+          "cache-control": "no-store",
         },
       });
     }),

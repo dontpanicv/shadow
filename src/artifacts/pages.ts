@@ -47,7 +47,7 @@ export function artifactPage(artifact: Artifact): string {
 	<style>html, body { height: 100%; margin: 0; } iframe { display: block; width: 100%; height: 100%; border: 0; }</style>
 </head>
 <body>
-<iframe src="${artifact.id}/content?v=${artifact.updatedAt}" title="${title}" sandbox="allow-scripts allow-forms allow-popups allow-modals allow-downloads" allow="fullscreen; clipboard-write; autoplay" data-rpc="${artifact.id}/rpc"></iframe>
+<iframe src="${artifact.id}/content?v=${artifact.updatedAt}" title="${title}" sandbox="allow-scripts allow-forms allow-modals allow-downloads" allow="fullscreen; clipboard-write; autoplay" data-rpc="${artifact.id}/rpc"></iframe>
 <script>${RELAY}</script>
 </body>
 </html>`;

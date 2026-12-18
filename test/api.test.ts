@@ -55,12 +55,12 @@ test("JSON for the apps has no half emoji and no line end that splits an event",
 });
 
 test("a request body must be a JSON object", async () => {
-  const post = (text: string) =>
+  const post = async (text: string) =>
     shadow.handler(
       new Request(`http://shadow.test/api/v1/companies/${companyId}/channels`, {
         method: "POST",
         headers: {
-          authorization: `Bearer ${alice}`,
+          cookie: await shadow.sessionCookie(alice),
           "content-type": "application/json",
         },
         body: text,
@@ -799,6 +799,17 @@ test("only an admin renames the company, and nobody makes or deletes one", async
     (await body(await shadow.call("/api/v1/me", { token: bob }))).companies
   ).toContainEqual({ id: trip.id, name: "Holiday", role: "member" });
 
+  // A member reaches none of better-auth's organization routes, which do not know Shadow's rules.
+  for (const route of ["update-member-role", "leave", "list"]) {
+    expect(
+      (
+        await shadow.call(`/api/auth/organization/${route}`, {
+          token: bob,
+          body: { organizationId: trip.id },
+        })
+      ).status
+    ).toBe(404);
+  }
   // better-auth's own routes neither delete a company nor make another.
   await shadow.call("/api/auth/organization/delete", {
     token: alice,
@@ -889,14 +900,14 @@ test("a private channel and its search results are private", async () => {
   expect(await found(bob)).toEqual([]);
 });
 
-test("in a channel every member sees, a turn finds the private threads of the person it answers, and only theirs", async () => {
+test("in a channel every member sees, a turn recalls the private threads of the person it answers only with mine, and only theirs", async () => {
   const base = `/api/v1/companies/${companyId}`;
   await shadow.call(`${base}/members`, {
     token: alice,
     body: { email: "bob@example.com" },
   });
-  const echoRecall = () => [
-    fauxAssistantMessage(fauxToolCall("recall", { query: "okapi" }), {
+  const echoRecall = (mine = true) => [
+    fauxAssistantMessage(fauxToolCall("recall", { query: "okapi", mine }), {
       stopReason: "toolUse" as const,
     }),
     (context: { messages: { role: string }[] }) => {
@@ -954,4 +965,12 @@ test("in a channel every member sees, a turn finds the private threads of the pe
     body: { text: "And for me, the okapi?" },
   });
   expect((await answered(4)).messages[3].text).not.toContain(hidden.id);
+
+  // Without `mine`, the turn recalls for all the readers of the thread, so not Alice's private thread.
+  shadow.faux.setResponses(echoRecall(false));
+  await shadow.call(`/api/v1/threads/${shared.id}/messages`, {
+    token: alice,
+    body: { text: "Again, the okapi?" },
+  });
+  expect((await answered(6)).messages[5].text).not.toContain(hidden.id);
 });

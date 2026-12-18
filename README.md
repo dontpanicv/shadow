@@ -155,7 +155,7 @@ const slack = await tools.slack_search({ account: "work", query: "acme in:#sales
 return { mail, slack };
 ```
 
-The namespaces are `artifacts_`, `browser_`, `computer_`, `routines_`, `reminders_`, and one for each connected integration,
+The namespaces are `artifacts_`, `browser_`, `routines_`, `reminders_`, and one for each connected integration,
 such as `google_` or `slack_`. The agent finds tools with `describeNamespace()` and `searchTools()`, so the prompt
 does not list hundreds of tools. One script can call many tools and return only what matters, which keeps the
 context small.
@@ -234,7 +234,7 @@ stays there when the thread is settled. The side panel of a thread shows the art
 </picture>
 
 - **Members or public.** A new artifact is for members: only signed-in people who can see its channel open it, so an
-  artifact of a private channel stays private. Any member who sees it, or an agent, can make it public; then anyone
+  artifact of a private channel stays private. Any member who sees it can make it public, and no agent can; then anyone
   with its link opens it, without an account, such as a customer or a candidate. A link is four words, such as
   `amber-fox-lake-moss`: easy to know again, and too many to guess. A name is never given out again, also after a
   delete.
@@ -261,10 +261,6 @@ stays there when the thread is settled. The side panel of a thread shows the art
   [agent-browser](https://github.com/vercel-labs/agent-browser). They search the web with ChatGPT's own search,
   because search engines block a headless browser. All their web traffic goes through one egress that blocks the
   server, the office network, and private addresses.
-- **Work computer.** All agents share one macOS VM on the server, made with Vercel's
-  [agent-desktop](https://agent-browser.dev/desktop/sandboxes/macos), where they run commands, untrusted code, and
-  apps: convert documents and PDFs, pack and unpack archives, and work with pictures and audio.
-  [docs/computer.md](docs/computer.md) has the setup.
 - **Routines and reminders.** Ask in plain words: "check the support queue every morning", "remind me on Friday to
   send the invoice". A routine is a schedule, instructions, and an optional script that collects what is new; when the
   script finds nothing, the run ends without the model. A reminder comes at a time.
@@ -319,8 +315,8 @@ client_secret = "…"
 
 To let agents read the company's code and product docs, list its git repositories. Shadow keeps a copy of each in
 `data/sources/` and pulls it every 10 minutes, so a release reaches the agents within minutes. Agents search and read
-the copies with the `sources_` tools, get the `SKILL.md` files of the `skills` folders as skills, and find the copies
-on the work computer in `/Volumes/My Shared Files/sources`. A restart picks up a changed list.
+the copies with the `sources_` tools and get the `SKILL.md` files of the `skills` folders as skills. A restart picks
+up a changed list.
 
 ```toml
 [[sources]]

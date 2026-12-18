@@ -74,6 +74,16 @@ test("only allowed emails sign in, and only with Google", async () => {
   );
   expect((await call("/api/v1/me")).status).toBe(401);
   expect((await call("/api/v1/me", { token: alice })).status).toBe(200);
+  // A session token without the signature of its cookie, such as one from a copy of the database, signs in nobody.
+  for (const headers of [
+    { authorization: `Bearer ${alice}` },
+    { cookie: `better-auth.session_token=${alice}` },
+  ] as Record<string, string>[]) {
+    expect(
+      (await handler(new Request("http://shadow.test/api/v1/me", { headers })))
+        .status
+    ).toBe(401);
+  }
 });
 
 test("the first person to sign in starts the company, with a general channel", async () => {
@@ -95,6 +105,31 @@ test("the first person to sign in starts the company, with a general channel", a
     body: { name: "General" },
   });
   expect(duplicate.status).toBe(409);
+});
+
+test("a member whose email left the list is a member for nothing, and their rows stay", async () => {
+  app.database
+    .query(
+      "INSERT INTO member (id, organizationId, userId, role, createdAt) VALUES ('old-member', ?, 'old', 'admin', ?)"
+    )
+    .run(companyId, new Date(0).toISOString());
+  const old = { id: "old", name: "Old", email: "old@example.com" };
+  // Background work finds its people here, and acts as the first admin who is still allowed.
+  const agent = app.companies.agentMember(companyId);
+  expect(agent.email).toBe("alice@example.com");
+  expect(
+    app.companies.members(companyId, agent).map((member) => member.email)
+  ).toEqual(["alice@example.com"]);
+  // A routine, a reminder, and intake check their person with this, by the id alone.
+  expect(() =>
+    app.companies.requireMember(companyId, { ...old, email: "" })
+  ).toThrow("Not found");
+  expect(
+    await app.companies.memberByEmail(companyId, old.email, old.name)
+  ).toBeNull();
+  expect(
+    app.database.query("SELECT role FROM member WHERE userId = 'old'").get()
+  ).toEqual({ role: "admin" });
 });
 
 test("a thread is a Pi Durable session that knows who wrote each message", async () => {
@@ -165,7 +200,7 @@ test("a credential stays personal even if its old shared flag is set", async () 
       body: {
         label: "Company",
         secret: "company-secret",
-        address: "http://notes.local:8080",
+        address: "http://192.168.1.20:8080",
       },
     })
   ).json()) as any;

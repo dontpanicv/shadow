@@ -50,6 +50,30 @@ test("the catalog has the work integrations and all six Google MCP servers", () 
   expect(byId.google!.watch).toBeDefined();
 });
 
+test("a connector of another company's MCP server names every tool that agents get", () => {
+  for (const connector of integrationCatalog(null)) {
+    // A server at the person's own address, such as T3 Code, is the person's own.
+    if (connector.mcp?.some((server) => server.startsWith("https://"))) {
+      expect(connector.shownTools?.length, connector.id).toBeGreaterThan(0);
+    }
+    // A tool that waits for the person is one that agents get.
+    for (const tool of connector.approvedTools ?? []) {
+      if (connector.shownTools) {
+        expect(connector.shownTools, connector.id).toContain(tool);
+      }
+    }
+  }
+  const byId = Object.fromEntries(
+    integrationCatalog(null).map((connector) => [connector.id, connector])
+  );
+  // Mail and shares go out only through Shadow's own tools, which the person allows.
+  for (const tool of ["send_message", "reply", "forward", "create_filter"]) {
+    expect(byId.google!.shownTools).not.toContain(tool);
+  }
+  expect(byId.google_drive!.shownTools).not.toContain("share_file");
+  expect(byId.plaud!.shownTools).not.toContain("logout");
+});
+
 test("an MCP tool's name is one that codemode can write, with the connector's prefix once", () => {
   expect(agentToolName("notion_", "notion-search")).toBe("notion_search");
   expect(agentToolName("slack_", "slack_read")).toBe("slack_read");

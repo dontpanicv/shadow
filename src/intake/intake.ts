@@ -1553,13 +1553,19 @@ export class Intake {
     if (text === null) {
       return false;
     }
-    await this.threads.observe(
-      await this.threads.orchestrator(companyId, owner),
+    const own = await this.threads.orchestrator(companyId, owner);
+    await this.threads.observe(own, text, `${trace}:brief`, owner, false);
+    // The one private notification whose Slack DM has all of its text: the person reads the brief there.
+    this.notifications.notify({
+      id: randomUUIDv5(`${trace}:brief`, "url"),
+      companyId,
+      userId: owner.id,
+      channelId: own.channelId,
+      threadId: own.id,
+      title: own.title,
       text,
-      `${trace}:brief`,
-      owner,
-      true
-    );
+      deliverWhole: true,
+    });
     this.record(
       trace,
       "morning.brief",

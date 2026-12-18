@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import type { ProfilePicture, ProfilePictures } from "../accounts/accounts.ts";
-import type { Auth, User } from "../platform/auth.ts";
+import { type Auth, emailAllowed, type User } from "../platform/auth.ts";
 import { HttpError, notFound, required } from "../platform/errors.ts";
 
 /**
@@ -107,6 +107,8 @@ export class Companies {
     private readonly database: Database,
     private readonly auth: Auth,
     private readonly pictures: ProfilePictures,
+    /** `allowed_emails`: a member whose email left it stays in the database and is a member for nothing. */
+    private readonly allowedEmails: readonly string[],
     /** Called when someone joins a company, whose own integrations then reach its agents. */
     private readonly memberAdded: (companyId: string) => void = () => undefined
   ) {}
@@ -130,26 +132,32 @@ export class Companies {
     ).map((row) => row.id);
   }
 
-  /** The company if `user` is a member; otherwise not found, so other companies stay invisible. */
+  /**
+   * The company if `user` is a member; otherwise not found, so other companies stay invisible. A member whose email
+   * left `allowed_emails` is not one, so their routines, reminders, intake, and Slack messages do nothing; the email
+   * is the saved one, because background work knows a person only by their id.
+   */
   requireMember(companyId: string, user: User): Company {
-    const company = this.database
+    const row = this.database
       .query(
-        "SELECT o.id, o.name, m.role FROM organization o JOIN member m ON m.organizationId = o.id WHERE o.id = ? AND m.userId = ? AND o.deletedAt IS NULL"
+        "SELECT o.id, o.name, m.role, u.email FROM organization o JOIN member m ON m.organizationId = o.id JOIN user u ON u.id = m.userId WHERE o.id = ? AND m.userId = ? AND o.deletedAt IS NULL"
       )
-      .get(companyId, user.id) as Company | null;
-    if (!company) {
+      .get(companyId, user.id) as (Company & { email: string }) | null;
+    if (!(row && emailAllowed(this.allowedEmails, row.email))) {
       throw notFound();
     }
-    return company;
+    return { id: row.id, name: row.name, role: row.role };
   }
 
   /** A company member for agent work that no person started, such as a routine run. */
   agentMember(companyId: string): User {
-    const member = this.database
-      .query(
-        "SELECT u.id, u.name, u.email FROM member m JOIN user u ON u.id = m.userId WHERE m.organizationId = ? ORDER BY CASE WHEN m.role = 'admin' THEN 0 ELSE 1 END, m.createdAt LIMIT 1"
-      )
-      .get(companyId) as User | null;
+    const member = (
+      this.database
+        .query(
+          "SELECT u.id, u.name, u.email FROM member m JOIN user u ON u.id = m.userId WHERE m.organizationId = ? ORDER BY CASE WHEN m.role = 'admin' THEN 0 ELSE 1 END, m.createdAt"
+        )
+        .all(companyId) as User[]
+    ).find((candidate) => emailAllowed(this.allowedEmails, candidate.email));
     if (!member) {
       throw notFound();
     }
@@ -856,13 +864,16 @@ export class Companies {
     return this.thread(threadId, user);
   }
 
+  /** The members whose email is in `allowed_emails`; background work finds the people it serves only here. */
   members(companyId: string, user: User): Member[] {
     this.requireMember(companyId, user);
-    const members = this.database
-      .query(
-        "SELECT u.id AS userId, u.name, u.email, m.role FROM member m JOIN user u ON u.id = m.userId WHERE m.organizationId = ? ORDER BY m.createdAt"
-      )
-      .all(companyId) as Omit<Member, "picture">[];
+    const members = (
+      this.database
+        .query(
+          "SELECT u.id AS userId, u.name, u.email, m.role FROM member m JOIN user u ON u.id = m.userId WHERE m.organizationId = ? ORDER BY m.createdAt"
+        )
+        .all(companyId) as Omit<Member, "picture">[]
+    ).filter((member) => emailAllowed(this.allowedEmails, member.email));
     const pictures = this.pictures.ids(members.map((member) => member.userId));
     return members.map((member) => ({
       ...member,
@@ -908,6 +919,9 @@ export class Companies {
     if (!person) {
       throw new HttpError(400, "Nobody has signed up with that email yet");
     }
+    if (!emailAllowed(this.allowedEmails, person.email)) {
+      throw new HttpError(400, "That email is not in allowed_emails");
+    }
     if (
       this.members(companyId, user).some(
         (member) => member.userId === person.id
@@ -939,6 +953,9 @@ export class Companies {
     email: string,
     name: string
   ): Promise<User | null> {
+    if (!emailAllowed(this.allowedEmails, email)) {
+      return null;
+    }
     const find = () =>
       this.database
         .query("SELECT id, name, email FROM user WHERE lower(email) = lower(?)")
@@ -1103,6 +1120,38 @@ export class Companies {
     } catch {
       return this.freeChannelName(companyId, `${name}-slack`, channelId);
     }
+  }
+}
+
+/** Who sees a channel, as the agents read it: `(private)`, or the people who see it. */
+export function audienceOf(
+  channel: Pick<Channel, "ownerId" | "slackPrivate" | "personal">
+): string {
+  if (channel.personal) {
+    return "private, the person's own";
+  }
+  if (channel.ownerId !== null) {
+    return "private";
+  }
+  return channel.slackPrivate
+    ? "the people of its Slack group see it"
+    : "every member sees it";
+}
+
+/**
+ * Private is the default. A thread that belongs to one person, their orchestrator or a thread of their private
+ * channel, writes to a channel that others see only when its agent says so with `shared: true`; without it this
+ * throws, and says who sees the channel. A thread that others see writes there as before.
+ */
+export function requireShared(
+  from: Pick<ThreadRef, "realm">,
+  channel: Pick<Channel, "name" | "ownerId" | "slackPrivate" | "personal">,
+  shared: boolean | undefined
+): void {
+  if (from.realm !== null && channel.ownerId === null && shared !== true) {
+    throw new Error(
+      `#${channel.name} is not private: ${audienceOf(channel)}. This thread is private to its person, so work in their own channel. Set shared: true only when the person asked to share this there.`
+    );
   }
 }
 
