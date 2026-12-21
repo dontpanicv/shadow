@@ -35,8 +35,9 @@ export function googleConnectors(
       // `gmail.modify` lets the label, trash, and spam tools work.
       scopes: ["gmail.readonly", "gmail.compose", "gmail.modify"],
       tools: gmailTools(fetch),
-      // Mail goes out only through `google_send_draft`, which the person allows: not the server's `send_message`,
-      // `reply`, and `forward`, and not `create_filter`, which can forward mail.
+      // Mail goes out through `create_draft` and `google_send_draft`, which the person allows. The server's
+      // `send_message`, `reply`, and `forward` ask the person in a form of their own, which Shadow's MCP client does
+      // not show, and `create_filter`, which can forward mail, needs a scope that Shadow does not ask for.
       shown: [
         "search_threads",
         "get_thread",
@@ -73,8 +74,9 @@ export function googleConnectors(
       // `drive` lets Shadow's tools change files that the person did not make with Shadow.
       scopes: ["drive.readonly", "drive.file", "drive"],
       tools: driveTools(fetch),
-      // A file is shared only through `google_drive_share`, which the person allows: not the server's `share_file`,
-      // and not its tools that write to other people, `request_access` and the comment tools.
+      // A file is shared through `google_drive_share`, which the person allows. The server's `share_file`,
+      // `request_access`, and comment tools ask the person in a form of their own, which Shadow's MCP client does
+      // not show.
       shown: [
         "search_files",
         "list_recent_files",

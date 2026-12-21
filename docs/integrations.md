@@ -19,11 +19,13 @@ The sign-in pages return to Shadow at `base_url/api/v1/integrations/callback`. T
 
 Agents get only the tools of another company's MCP server that Shadow's catalog names (`shownTools` in
 `src/integrations/catalog.ts` and `google.ts`): the ones that read, and the ones that change the person's own data
-there. A tool that sends a message or an invitation, publishes, or shares with other people is in the catalog only
-with the person's approval of each call. So a tool that a server adds or renames reaches no agent until someone adds
-it to the catalog after a look at what it does; Shadow logs each such tool once, as "… has tools that the catalog does
-not name". Mail goes out only through `google_send_draft` and a Drive file is shared only through
-`google_drive_share`, not through the tools of Google's servers that do the same without an approval.
+there. A tool that sends a message or an invitation, publishes, or shares with other people is in the catalog with
+the person's approval of each call, so agents do such work when a person asks and allows it. So a tool that a server
+adds or renames reaches no agent until someone adds it to the catalog after a look at what it does; Shadow logs each
+such tool once, as "… has tools that the catalog does not name". Mail goes out through a draft and
+`google_send_draft`, and a Drive file is shared through `google_drive_share`, each with the person's approval; the
+tools of Google's servers that do the same ask in a form of their own, which Shadow does not show, so the catalog
+leaves them out.
 
 ## Google Workspace MCP
 

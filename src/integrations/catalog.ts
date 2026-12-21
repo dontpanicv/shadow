@@ -10,10 +10,11 @@ import { slackConnector } from "./slack.ts";
  * and T3 Code), Google's Workspace MCP servers, and Slack when it has slackcli. A tool that acts as the person where
  * other people see it, such as one that posts a comment, waits for the person's approval of each call.
  *
- * `shownTools` names every tool of another company's server that agents get: the ones that read, and the ones that
- * change the person's own data there. It leaves out the tools that end the sign-in, and those that send a message or
- * an invitation, publish, share with other people, or start that company's own agents, unless `approvedTools` has
- * them. Add a new tool of a server here after a look at what it does; Shadow logs the ones it leaves out.
+ * `shownTools` names every tool of another company's server that agents get: the ones that read, the ones that
+ * change the person's own data there, and, also in `approvedTools`, the ones that send a message or an invitation,
+ * publish, or share with other people. It leaves out the tools that end the sign-in, that start that company's own
+ * agents, and that Shadow has a tool of its own for. Add a new tool of a server here after a look at what it does;
+ * Shadow logs the ones it leaves out.
  */
 export function integrationCatalog(
   slackcli = Bun.which("slackcli"),
@@ -32,9 +33,31 @@ export function integrationCatalog(
       ],
       tools: [],
       mcp: ["https://mcp.notion.com/mcp"],
-      approvedTools: ["notion-create-comment"],
-      // Not Notion's calendar, sessions of its own agents, and skills, and no change of a comment that others read.
+      // Comments, which others read, and calendar events, which invite guests.
+      approvedTools: [
+        "notion-create-comment",
+        "notion-update-comment",
+        "notion-delete-comment",
+        "notion-set-comment-reaction",
+        "notion-set-discussion-resolved",
+        "notion-calendar-create-events",
+        "notion-calendar-update-events",
+        "notion-calendar-cancel-events",
+      ],
+      // Not the sessions of Notion's own agents, and not its skills.
       shownTools: [
+        "notion-calendar-list-calendars",
+        "notion-calendar-list-calendar-resources",
+        "notion-calendar-list-contacts",
+        "notion-calendar-list-coworkers-events",
+        "notion-calendar-list-events",
+        "notion-update-comment",
+        "notion-delete-comment",
+        "notion-set-comment-reaction",
+        "notion-set-discussion-resolved",
+        "notion-calendar-create-events",
+        "notion-calendar-update-events",
+        "notion-calendar-cancel-events",
         "notion-search",
         "notion-ai-search",
         "notion-connector-search",
@@ -89,9 +112,22 @@ export function integrationCatalog(
       ],
       tools: [],
       mcp: ["https://mcp.linear.app/mcp"],
-      approvedTools: ["save_comment", "share_issue"],
-      // Not the review of code: its comments, its verdict, and the merge.
+      // Comments and a share, and the review of code: its comments, its verdict, and the merge.
+      approvedTools: [
+        "save_comment",
+        "share_issue",
+        "save_diff_comment",
+        "delete_diff_comment",
+        "resolve_diff_thread",
+        "submit_diff_review",
+        "merge_diff",
+      ],
       shownTools: [
+        "save_diff_comment",
+        "delete_diff_comment",
+        "resolve_diff_thread",
+        "submit_diff_review",
+        "merge_diff",
         "get_attachment",
         "get_diff",
         "get_diff_threads",
@@ -246,9 +282,15 @@ export function integrationCatalog(
         "manage_website_page",
         "manage_blog_post",
         "manage_social_posts",
+        // These send mail to contacts.
+        "manage_marketing_email",
+        "manage_sequences",
+        "manage_sequence_enrollments",
       ],
-      // Not the tools that send mail to contacts: marketing emails and sequences.
       shownTools: [
+        "manage_marketing_email",
+        "manage_sequences",
+        "manage_sequence_enrollments",
         "get_user_details",
         "get_organization_details",
         "tool_guidance",

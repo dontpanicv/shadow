@@ -183,8 +183,9 @@ addresses, or code and data from employers or clients.
   agent's prompt; `INSTRUCTIONS` and the task texts say how it works and never set a tone.
 - Only connector tools with an `approval` or in `approvedTools` wait for a person. A connector with another company's
   MCP server names in `shownTools` every tool that agents get, so a tool that the server adds reaches no agent before
-  someone reads what it does: name there only tools that read or change the person's own data, and put a tool that
-  sends, invites, publishes, or shares in `approvedTools` too, or leave it out. All web traffic of agents goes through `Egress`
+  someone reads what it does: name there the tools that read or change the person's own data, and put a tool that
+  sends, invites, publishes, or shares in `approvedTools` too, so that agents do it with the person's approval. That
+  approval is for what leaves Shadow as the person; sharing inside Shadow needs none. All web traffic of agents goes through `Egress`
   (`src/platform/egress.ts`), never a plain `fetch`.
 
 ## Design System
