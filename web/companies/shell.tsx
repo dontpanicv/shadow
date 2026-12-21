@@ -49,8 +49,8 @@ export function SignedIn() {
 
 const companyRoute = getRouteApi("/signed-in/c/$companyId");
 
-/** A company's pages, in the shell. Someone who is not a member sees not found. */
-export function CompanyLayout() {
+/** A company's pages, in the shell, with the `prompt` of a later module. Someone who is not a member sees not found. */
+export function CompanyLayout({ prompt }: { prompt: ReactNode }) {
   const { companyId } = companyRoute.useParams();
   const member = useMe().companies.some((company) => company.id === companyId);
   if (!member) {
@@ -63,6 +63,7 @@ export function CompanyLayout() {
   return (
     <Shell companyId={companyId}>
       <Outlet />
+      {prompt}
     </Shell>
   );
 }

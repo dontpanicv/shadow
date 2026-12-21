@@ -227,6 +227,8 @@ export function Dialog({
   onClose,
   title,
   submit,
+  cancel = "Cancel",
+  actions,
   onSubmit,
   busy = false,
   children,
@@ -236,6 +238,10 @@ export function Dialog({
   title: string;
   /** The submit button; a dialog without one only shows its content. */
   submit?: string;
+  /** The label of the button that closes the dialog. */
+  cancel?: string;
+  /** More buttons, before the cancel button. */
+  actions?: ReactNode;
   /** Gets the form's fields. */
   onSubmit?: (form: FormData) => void;
   busy?: boolean;
@@ -279,7 +285,8 @@ export function Dialog({
           <div className="dialog-body">{children}</div>
           {submit ? (
             <footer className="dialog-footer">
-              <Button label="Cancel" onClick={onClose} />
+              {actions}
+              <Button label={cancel} onClick={onClose} />
               <Button label={submit} type="submit" variant="primary" />
             </footer>
           ) : null}

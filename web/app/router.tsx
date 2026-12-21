@@ -11,6 +11,7 @@ import { CompanyHome, Home, OrchestratorPage } from "../companies/pages.tsx";
 import { CompanyLayout, SignedIn } from "../companies/shell.tsx";
 import { FeedbackPage } from "../feedback/page.tsx";
 import { FollowingPage } from "../intake/page.tsx";
+import { ConnectAccountsPrompt } from "../integrations/onboarding.tsx";
 import { InboxPage } from "../notifications/page.tsx";
 import { ChannelDetails } from "../routines/details.tsx";
 import { SearchPage } from "../search/page.tsx";
@@ -81,7 +82,8 @@ const settings = createRoute({
 const company = createRoute({
   getParentRoute: () => signedIn,
   path: "/c/$companyId",
-  component: CompanyLayout,
+  // The prompt to connect accounts comes from the integrations module, which comes after companies.
+  component: () => <CompanyLayout prompt={<ConnectAccountsPrompt />} />,
 });
 
 const companyHome = createRoute({
