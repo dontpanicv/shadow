@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { Egress } from "../platform/egress.ts";
@@ -391,15 +391,40 @@ function decodeName(name: string): string {
   }
 }
 
+/**
+ * A home folder for the doctor with nothing in it but agent-browser's own folder. The doctor lists the profiles of the
+ * desktop's Chrome, which it does not need, and a profile folder that does not open would keep the server from starting.
+ * In `/tmp`, because the path of the doctor's socket may have only 103 bytes.
+ */
+async function doctorHome(): Promise<string> {
+  const own = join(homedir(), ".agent-browser");
+  await mkdir(own, { recursive: true });
+  const home = await mkdtemp("/tmp/doctor-");
+  await symlink(own, join(home, ".agent-browser"));
+  return home;
+}
+
 /** Runs agent-browser with its errors in the same stream, so each one stays next to the command it belongs to. */
 async function runCli(args: readonly string[], input: string) {
-  const child = Bun.spawn(
-    ["/bin/sh", "-c", 'exec "$0" "$@" 2>&1', ...CLI, ...args],
-    { stdin: new Blob([input]), stdout: "pipe", timeout: TIMEOUT }
-  );
-  const [output] = await Promise.all([
-    new Response(child.stdout).text(),
-    child.exited,
-  ]);
-  return output.trim();
+  const home = args[0] === "doctor" ? await doctorHome() : undefined;
+  try {
+    const child = Bun.spawn(
+      ["/bin/sh", "-c", 'exec "$0" "$@" 2>&1', ...CLI, ...args],
+      {
+        stdin: new Blob([input]),
+        stdout: "pipe",
+        timeout: TIMEOUT,
+        env: home ? { ...process.env, HOME: home } : process.env,
+      }
+    );
+    const [output] = await Promise.all([
+      new Response(child.stdout).text(),
+      child.exited,
+    ]);
+    return output.trim();
+  } finally {
+    if (home) {
+      await rm(home, { recursive: true, force: true });
+    }
+  }
 }
